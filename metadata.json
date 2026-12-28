@@ -1,0 +1,6 @@
+{
+  "name": "Toybox Roller",
+  "description": "A sunlit 3D multi-zone playroom rolling game where you stick toys to your ball, smash a cardboard fort, and grow jumbo-sized.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
