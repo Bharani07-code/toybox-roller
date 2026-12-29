@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { COLORS, PALETTE, type ToyType } from './config';
+import { COLORS, PALETTE, type StageId, type ToyType } from './config';
 import type { MaterialLibrary } from './materials';
 
 /**
@@ -76,6 +76,29 @@ export class ToyGeometryPool {
       roombaBody: new THREE.CylinderGeometry(0.86, 0.88, 0.26, 22),
       roombaRim: new THREE.TorusGeometry(0.85, 0.06, 8, 22),
       roombaBtn: new THREE.CylinderGeometry(0.18, 0.18, 0.06, 12),
+      // v5/v6 Ecosystem, Destructibles & Ball Form Pickups
+      frogBody: new THREE.SphereGeometry(0.28, 12, 10),
+      frogLeg: new THREE.SphereGeometry(0.13, 8, 6),
+      mouseBody: new THREE.SphereGeometry(0.22, 12, 10),
+      mouseEar: new THREE.CylinderGeometry(0.09, 0.09, 0.04, 10),
+      mouseTail: new THREE.CylinderGeometry(0.018, 0.028, 0.34, 6),
+      bugShell: new THREE.SphereGeometry(0.23, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+      bugSpot: new THREE.SphereGeometry(0.045, 6, 5),
+      dollLower: new THREE.SphereGeometry(0.38, 14, 12),
+      dollUpper: new THREE.SphereGeometry(0.27, 14, 12),
+      dollFace: new THREE.SphereGeometry(0.16, 10, 8),
+      giftBox: new THREE.BoxGeometry(0.68, 0.56, 0.68),
+      giftLid: new THREE.BoxGeometry(0.74, 0.14, 0.74),
+      giftRibbonX: new THREE.BoxGeometry(0.72, 0.62, 0.12),
+      giftRibbonZ: new THREE.BoxGeometry(0.12, 0.62, 0.72),
+      heliBody: new THREE.SphereGeometry(0.28, 12, 10),
+      heliTail: new THREE.BoxGeometry(0.12, 0.12, 0.55),
+      heliRotor: new THREE.BoxGeometry(1.1, 0.04, 0.11),
+      planeWing: new THREE.ConeGeometry(0.46, 0.92, 3),
+      dominoSlab: new THREE.BoxGeometry(0.16, 0.86, 0.44),
+      cupCone: new THREE.CylinderGeometry(0.2, 0.28, 0.52, 14),
+      formOrb: new THREE.SphereGeometry(0.32, 14, 12),
+      formRing: new THREE.TorusGeometry(0.46, 0.06, 8, 20),
     };
   }
 
@@ -354,7 +377,311 @@ export function buildToyMesh(
       );
       break;
     }
+    case 'frog': {
+      const green = mats.get(COLORS.FROG_GREEN, 'plastic');
+      const cream = mats.get(COLORS.CREAM, 'plastic');
+      const dark = mats.get(COLORS.DARK, 'plastic');
+      const body = addPart(g, geos.get('frogBody'), green, 0, 0.24, 0);
+      body.scale.set(1.05, 0.78, 1.12);
+      addPart(g, geos.get('frogLeg'), green, -0.24, 0.14, -0.14);
+      addPart(g, geos.get('frogLeg'), green, 0.24, 0.14, -0.14);
+      addPart(g, geos.get('duckEye'), cream, -0.12, 0.42, 0.18, 0, 0, 0, false).scale.setScalar(2.1);
+      addPart(g, geos.get('duckEye'), cream, 0.12, 0.42, 0.18, 0, 0, 0, false).scale.setScalar(2.1);
+      addPart(g, geos.get('duckEye'), dark, -0.12, 0.43, 0.25, 0, 0, 0, false).scale.setScalar(1.05);
+      addPart(g, geos.get('duckEye'), dark, 0.12, 0.43, 0.25, 0, 0, 0, false).scale.setScalar(1.05);
+      break;
+    }
+    case 'mouse': {
+      const gray = mats.get(COLORS.MOUSE_GRAY, 'felt');
+      const pink = mats.get(COLORS.PINK, 'plastic');
+      const dark = mats.get(COLORS.DARK, 'plastic');
+      const body = addPart(g, geos.get('mouseBody'), gray, 0, 0.18, 0);
+      body.scale.set(0.95, 0.8, 1.35);
+      addPart(g, geos.get('mouseEar'), gray, -0.14, 0.34, 0.12, Math.PI / 2, 0, 0.2);
+      addPart(g, geos.get('mouseEar'), gray, 0.14, 0.34, 0.12, Math.PI / 2, 0, -0.2);
+      addPart(g, geos.get('duckEye'), pink, 0, 0.18, 0.31, 0, 0, 0, false).scale.setScalar(1.25);
+      addPart(g, geos.get('duckEye'), dark, -0.07, 0.24, 0.22, 0, 0, 0, false);
+      addPart(g, geos.get('duckEye'), dark, 0.07, 0.24, 0.22, 0, 0, 0, false);
+      addPart(g, geos.get('mouseTail'), pink, 0, 0.13, -0.39, Math.PI / 2 + 0.18, 0, 0, false);
+      break;
+    }
+    case 'bug': {
+      const red = mats.get(COLORS.CORAL, 'plastic');
+      const dark = mats.get(COLORS.DARK, 'plastic');
+      addPart(g, geos.get('bugShell'), red, 0, 0.06, 0).scale.set(1.05, 0.9, 1.18);
+      addPart(g, geos.get('bugSpot'), dark, -0.1, 0.2, -0.04, 0, 0, 0, false);
+      addPart(g, geos.get('bugSpot'), dark, 0.1, 0.2, 0.05, 0, 0, 0, false);
+      addPart(g, geos.get('bugSpot'), dark, 0, 0.25, -0.12, 0, 0, 0, false);
+      addPart(g, geos.get('duckEye'), dark, 0, 0.12, 0.24, 0, 0, 0, false).scale.setScalar(2.2);
+      break;
+    }
+    case 'matryoshka': {
+      const lower = addPart(g, geos.get('dollLower'), mats.get(c1, 'wood'), 0, 0.36, 0);
+      lower.scale.set(0.95, 1.12, 0.95);
+      addPart(g, geos.get('dollUpper'), mats.get(COLORS.GOLD, 'wood'), 0, 0.84, 0);
+      addPart(g, geos.get('dollFace'), mats.get(COLORS.CREAM, 'wood'), 0, 0.88, 0.14, 0, 0, 0, false);
+      addPart(g, geos.get('duckEye'), mats.get(COLORS.DARK, 'plastic'), -0.06, 0.9, 0.28, 0, 0, 0, false);
+      addPart(g, geos.get('duckEye'), mats.get(COLORS.DARK, 'plastic'), 0.06, 0.9, 0.28, 0, 0, 0, false);
+      auraRing = addPart(
+        g,
+        geos.get('starAura'),
+        mats.get(COLORS.GOLD, 'plastic', 0.6),
+        0,
+        0.1,
+        0,
+        Math.PI / 2,
+        0,
+        0,
+        false
+      );
+      auraRing.scale.setScalar(1.3);
+      break;
+    }
+    case 'gift_box': {
+      addPart(g, geos.get('giftBox'), mats.get(c1, 'matte'), 0, 0.28, 0);
+      addPart(g, geos.get('giftLid'), mats.get(c2, 'matte'), 0, 0.58, 0);
+      addPart(g, geos.get('giftRibbonX'), mats.get(COLORS.GOLD, 'metal', 0.2), 0, 0.31, 0, 0, 0, 0, false);
+      addPart(g, geos.get('giftRibbonZ'), mats.get(COLORS.GOLD, 'metal', 0.2), 0, 0.31, 0, 0, 0, 0, false);
+      addPart(g, geos.get('starMain'), mats.get(COLORS.GOLD, 'metal', 0.4), 0, 0.78, 0, 0, Math.PI / 4, 0, false).scale.setScalar(0.55);
+      auraRing = addPart(
+        g,
+        geos.get('starAura'),
+        mats.get(COLORS.PINK, 'plastic', 0.55),
+        0,
+        0.08,
+        0,
+        Math.PI / 2,
+        0,
+        0,
+        false
+      );
+      auraRing.scale.setScalar(1.38);
+      break;
+    }
+    case 'helicopter': {
+      const body = addPart(g, geos.get('heliBody'), mats.get(COLORS.SKY, 'plastic', 0.16), 0, 0.3, 0);
+      body.scale.set(0.95, 0.82, 1.35);
+      addPart(g, geos.get('heliTail'), mats.get(COLORS.YELLOW, 'plastic'), 0, 0.32, -0.52);
+      const rotor = addPart(g, geos.get('heliRotor'), mats.get(COLORS.DARK, 'metal'), 0, 0.58, 0, 0, 0, 0, false);
+      rotor.name = 'rotor';
+      addPart(g, geos.get('carWheel'), mats.get(COLORS.CORAL, 'plastic'), 0, 0.34, -0.78, 0, 0, Math.PI / 2, false).scale.setScalar(0.9);
+      auraRing = addPart(
+        g,
+        geos.get('starAura'),
+        mats.get(COLORS.SKY, 'plastic', 0.75),
+        0,
+        0.08,
+        0,
+        Math.PI / 2,
+        0,
+        0,
+        false
+      );
+      auraRing.scale.setScalar(1.45);
+      break;
+    }
+    case 'paper_plane': {
+      const white = mats.get(COLORS.CREAM, 'matte', 0.15);
+      const wing = addPart(g, geos.get('planeWing'), white, 0, 0.28, 0, Math.PI / 2, 0, 0);
+      wing.scale.set(1.1, 1.0, 0.22);
+      const keel = addPart(g, geos.get('giftRibbonZ'), mats.get(COLORS.SKY, 'matte'), 0, 0.18, 0, 0, 0, 0, false);
+      keel.scale.set(0.4, 0.28, 1.0);
+      auraRing = addPart(
+        g,
+        geos.get('starAura'),
+        mats.get(COLORS.GOLD, 'plastic', 0.65),
+        0,
+        0.1,
+        0,
+        Math.PI / 2,
+        0,
+        0,
+        false
+      );
+      auraRing.scale.setScalar(1.3);
+      break;
+    }
+    case 'domino': {
+      addPart(g, geos.get('dominoSlab'), mats.get(c1, 'wood'), 0, 0.43, 0);
+      addPart(g, geos.get('bugSpot'), mats.get(COLORS.CREAM, 'plastic'), 0.085, 0.64, 0, 0, 0, 0, false).scale.setScalar(0.8);
+      addPart(g, geos.get('bugSpot'), mats.get(COLORS.CREAM, 'plastic'), -0.085, 0.64, 0, 0, 0, 0, false).scale.setScalar(0.8);
+      addPart(g, geos.get('bugSpot'), mats.get(COLORS.CREAM, 'plastic'), 0.085, 0.24, 0, 0, 0, 0, false).scale.setScalar(0.8);
+      addPart(g, geos.get('bugSpot'), mats.get(COLORS.CREAM, 'plastic'), -0.085, 0.24, 0, 0, 0, 0, false).scale.setScalar(0.8);
+      break;
+    }
+    case 'cup_piece': {
+      addPart(g, geos.get('cupCone'), mats.get(c1, 'plastic'), 0, 0.26, 0);
+      break;
+    }
+    case 'form_turbo':
+    case 'form_spring':
+    case 'form_bubble':
+    case 'form_iron': {
+      const hex =
+        type === 'form_turbo'
+          ? COLORS.CORAL
+          : type === 'form_spring'
+            ? COLORS.MINT
+            : type === 'form_bubble'
+              ? COLORS.SOAP_AQUA
+              : COLORS.IRON_STEEL;
+      addPart(g, geos.get('formOrb'), mats.get(hex, type === 'form_iron' ? 'metal' : 'plastic', 0.45), 0, 0.42, 0);
+      auraRing = addPart(
+        g,
+        geos.get('formRing'),
+        mats.get(hex, 'plastic', 0.8),
+        0,
+        0.42,
+        0,
+        Math.PI / 2,
+        0,
+        0,
+        false
+      );
+      break;
+    }
   }
 
   return { group: g, auraRing };
+}
+
+export interface BuiltBossToy {
+  group: THREE.Group;
+  hpParts: THREE.Object3D[];
+  auraRing: THREE.Mesh;
+}
+
+/**
+ * Builds the dramatic centerpiece Boss Toy for each of the 4 playable stages.
+ */
+export function buildBossToyMesh(
+  stageId: StageId,
+  mats: MaterialLibrary,
+  geos: ToyGeometryPool
+): BuiltBossToy {
+  const g = new THREE.Group();
+  const hpParts: THREE.Object3D[] = [];
+
+  if (stageId === 'blanket_fort') {
+    // Plush Dino Boss
+    const dinoMat = mats.get(COLORS.DINO_GREEN, 'felt');
+    const bellyMat = mats.get(COLORS.YELLOW, 'felt');
+    const body = addPart(g, new THREE.SphereGeometry(1.45, 18, 16), dinoMat, 0, 1.5, 0);
+    body.scale.set(1.0, 1.25, 0.95);
+    const belly = addPart(g, new THREE.SphereGeometry(1.0, 14, 12), bellyMat, 0, 1.35, 0.65);
+    belly.scale.set(0.8, 1.0, 0.55);
+    const head = addPart(g, new THREE.SphereGeometry(0.95, 16, 14), dinoMat, 0, 3.2, 0.45);
+    head.scale.set(0.95, 0.85, 1.2);
+    const snout = addPart(g, new THREE.SphereGeometry(0.55, 12, 10), dinoMat, 0, 3.05, 1.3);
+    const eyeW = mats.get(COLORS.CREAM, 'plastic');
+    const eyeB = mats.get(COLORS.DARK, 'plastic');
+    addPart(g, geos.get('duckEye'), eyeW, -0.45, 3.45, 1.0, 0, 0, 0, false).scale.setScalar(5.5);
+    addPart(g, geos.get('duckEye'), eyeW, 0.45, 3.45, 1.0, 0, 0, 0, false).scale.setScalar(5.5);
+    addPart(g, geos.get('duckEye'), eyeB, -0.45, 3.45, 1.18, 0, 0, 0, false).scale.setScalar(2.6);
+    addPart(g, geos.get('duckEye'), eyeB, 0.45, 3.45, 1.18, 0, 0, 0, false).scale.setScalar(2.6);
+    // Dorsal spikes act as breakable HP segments
+    for (let i = 0; i < 3; i++) {
+      const sp = addPart(
+        g,
+        new THREE.ConeGeometry(0.32, 0.72, 10),
+        mats.get(COLORS.PURPLE, 'felt', 0.25),
+        0,
+        4.1 - i * 0.85,
+        -0.1 - i * 0.65,
+        -0.6,
+        0,
+        0
+      );
+      hpParts.push(sp);
+    }
+    hpParts.push(snout);
+  } else if (stageId === 'sandbox_patio') {
+    // Wind-Up Mecha Robot Boss
+    const silver = mats.get(COLORS.ROBOT_SILVER, 'metal', 0.08);
+    const accent = mats.get(COLORS.CORAL, 'plastic', 0.15);
+    const gold = mats.get(COLORS.GOLD, 'metal', 0.3);
+    addPart(g, new THREE.BoxGeometry(2.4, 2.2, 1.7), silver, 0, 1.75, 0);
+    const chest = addPart(g, new THREE.BoxGeometry(1.4, 0.9, 0.2), mats.get(COLORS.TEAL, 'plastic', 0.55), 0, 1.85, 0.88);
+    const head = addPart(g, new THREE.BoxGeometry(1.65, 1.2, 1.3), mats.get(COLORS.SKY, 'metal', 0.12), 0, 3.5, 0);
+    addPart(g, new THREE.SphereGeometry(0.24, 10, 8), mats.get(COLORS.YELLOW, 'plastic', 0.9), -0.4, 3.55, 0.66, 0, 0, 0, false);
+    addPart(g, new THREE.SphereGeometry(0.24, 10, 8), mats.get(COLORS.YELLOW, 'plastic', 0.9), 0.4, 3.55, 0.66, 0, 0, 0, false);
+    const lArm = addPart(g, new THREE.BoxGeometry(0.65, 1.7, 0.65), accent, -1.65, 1.9, 0);
+    const rArm = addPart(g, new THREE.BoxGeometry(0.65, 1.7, 0.65), accent, 1.65, 1.9, 0);
+    addPart(g, new THREE.BoxGeometry(0.75, 0.85, 0.95), mats.get(COLORS.DARK, 'rubber'), -0.65, 0.42, 0);
+    addPart(g, new THREE.BoxGeometry(0.75, 0.85, 0.95), mats.get(COLORS.DARK, 'rubber'), 0.65, 0.42, 0);
+    const key = addPart(g, new THREE.TorusGeometry(0.55, 0.13, 8, 16), gold, 0, 2.2, -1.05);
+    key.name = 'wind_key';
+    hpParts.push(chest, lArm, rArm, head);
+  } else if (stageId === 'kitchen_counter') {
+    // Mega Cookie Jar Boss
+    const jarMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfff6e5,
+      roughness: 0.16,
+      metalness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+    });
+    const cookieMat = mats.get(COLORS.COOKIE_BROWN, 'matte');
+    const chipMat = mats.get(COLORS.WOOD_DARK, 'matte');
+    addPart(g, new THREE.CylinderGeometry(1.55, 1.72, 2.6, 22), jarMat, 0, 1.35, 0);
+    addPart(g, new THREE.CylinderGeometry(1.38, 1.5, 0.48, 22), mats.get(COLORS.CORAL, 'plastic'), 0, 2.8, 0);
+    addPart(g, new THREE.SphereGeometry(0.45, 12, 10), mats.get(COLORS.GOLD, 'metal', 0.28), 0, 3.35, 0);
+    // Decorative giant cookies protruding around the jar rim
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.4;
+      const ck = addPart(
+        g,
+        new THREE.CylinderGeometry(0.62, 0.62, 0.18, 16),
+        cookieMat,
+        Math.cos(a) * 1.4,
+        2.1 + (i % 2) * 0.4,
+        Math.sin(a) * 1.4,
+        Math.PI / 2,
+        a,
+        0
+      );
+      addPart(g, geos.get('bugSpot'), chipMat, Math.cos(a) * 1.48, 2.15 + (i % 2) * 0.4, Math.sin(a) * 1.48, 0, 0, 0, false).scale.setScalar(2.4);
+      hpParts.push(ck);
+    }
+  } else {
+    // Classic Stage 1: Giant Wooden Tower Boss
+    const colors = [COLORS.CORAL, COLORS.YELLOW, COLORS.SKY, COLORS.MINT];
+    for (let i = 0; i < 3; i++) {
+      const size = 2.6 - i * 0.45;
+      const blk = addPart(
+        g,
+        new THREE.BoxGeometry(size, 1.15, size),
+        mats.get(colors[i], 'wood', 0.08),
+        0,
+        0.58 + i * 1.16,
+        0
+      );
+      blk.rotation.y = i * 0.25;
+      hpParts.push(blk);
+    }
+    const crown = addPart(
+      g,
+      new THREE.ConeGeometry(0.95, 1.35, 14),
+      mats.get(COLORS.GOLD, 'metal', 0.35),
+      0,
+      4.15,
+      0
+    );
+    hpParts.push(crown);
+  }
+
+  const auraRing = addPart(
+    g,
+    new THREE.TorusGeometry(2.35, 0.08, 8, 32),
+    mats.get(COLORS.GOLD, 'plastic', 0.85),
+    0,
+    0.16,
+    0,
+    Math.PI / 2,
+    0,
+    0,
+    false
+  );
+
+  return { group: g, hpParts, auraRing };
 }

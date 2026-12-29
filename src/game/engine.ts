@@ -1,22 +1,25 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  BALL_FORM_META,
   CAMERA_MODES,
+  CAMPAIGN_LEVELS,
   CAPSULE_COST,
   COLORS,
   COMBO_WINDOW,
   DIFFICULTIES,
+  EMOTES,
   ENDLESS_MAX_RADIUS,
   FEVER_DURATION,
   GAME_MODES,
-  LEGACY_SAVE_KEY,
   MAGNET_DURATION,
   MAX_HINTS,
   MAX_RADIUS,
   MISSIONS_POOL,
+  MUTATORS,
   OVERFLOW_DURATION,
   PALETTE,
-  SAVE_KEY,
+  STAGES,
   START_RADIUS,
   TIER1_TYPES,
   TIER2_RADIUS,
@@ -24,15 +27,26 @@ import {
   TIER3_RADIUS,
   TIER3_TYPES,
   TIER4_RADIUS,
+  TIME_OF_DAY_META,
   TINY_START_RADIUS,
   ZONE_META,
+  type BallFormId,
   type BallSkinId,
+  type CampaignLevelDef,
   type DifficultyPreset,
+  type EmoteId,
   type GameModeId,
   type GamePhase,
   type GhostSample,
+  type MutatorId,
   type RankGrade,
+  type SandboxItemDef,
+  type SandboxItemKind,
   type SaveData,
+  type SeasonId,
+  type StageId,
+  type TimeOfDayId,
+  type TimeOfDayPref,
   type ToyType,
   type TrailId,
   type ZoneId,
@@ -40,11 +54,15 @@ import {
 import { SoundFX } from './audio';
 import { buildPlayroomArena, type BuiltArena } from './arenaBuilder';
 import { MaterialLibrary } from './materials';
+import { MultiplayerManager, type OnlineModeId, type RemotePlayerState, type RoomStartPayload } from './multiplayer';
+import { DefaultPlatformBridge, type PlatformBridge } from './platformBridge';
 import {
   blendYawToward,
   computeRank,
   createSeededRng,
+  encodeSandboxCode,
   getDailySeed,
+  hashString,
   normalizeSave,
   rollPrizeCapsule,
   sampleGhostAt,
@@ -52,8 +70,11 @@ import {
   type CapsuleReward,
 } from './progression';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
-import { buildToyMesh, ToyGeometryPool } from './toyFactory';
+import { buildBossToyMesh, buildToyMesh, ToyGeometryPool } from './toyFactory';
 import {
+  buildCupTowerOffsets,
+  buildDominoLinePoints,
+  buildPyramidOffsets,
   canSmashFort,
   clampCameraToArena,
   computeStars,
@@ -63,9 +84,20 @@ import {
   resolveCircleVsRect,
   sampleGround,
   sampleSlidePoint,
+  sampleSurfaceAt,
+  SpatialGrid,
   type SlideDef,
   type WorldLayout,
 } from './worldLayout';
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  color: string;
+  score: number;
+  isSelf: boolean;
+  isLeader: boolean;
+}
 
 export interface HudSnapshot {
   phase: GamePhase;
@@ -97,6 +129,40 @@ export interface HudSnapshot {
   victoryRank: RankGrade;
   coinsEarned: number;
   failedTimeout: boolean;
+  // v4–v6 fields
+  stageId: StageId;
+  seasonId: SeasonId;
+  timeOfDay: TimeOfDayId;
+  mutatorId: MutatorId;
+  campaignLevel: number | null;
+  bossName: string;
+  bossHp: number;
+  bossMaxHp: number;
+  bossActive: boolean;
+  activeForm: BallFormId;
+  formRemaining: number;
+  formChargeType: Exclude<BallFormId, 'none'> | null;
+  formChargeCount: number;
+  photoMode: boolean;
+  recording: boolean;
+  clipReady: boolean;
+  brawlP1Score: number;
+  brawlP2Score: number;
+  brawlP1Tier: number;
+  brawlP2Tier: number;
+  brawlWinner: 'p1' | 'p2' | 'tie' | null;
+  onlineActive: boolean;
+  onlineMode: OnlineModeId;
+  onlineCode: string;
+  onlineStatus: string;
+  onlinePlayers: RemotePlayerState[];
+  onlineLeaderboard: LeaderboardEntry[];
+  sandboxSelectedKind: SandboxItemKind;
+  sandboxCount: number;
+  hudScale: number;
+  reducedShake: boolean;
+  musicVolume: number;
+  hapticsEnabled: boolean;
 }
 
 export interface EngineCallbacks {
@@ -108,6 +174,7 @@ export interface EngineCallbacks {
 }
 
 interface ToyEntity {
+  id: string;
   type: ToyType;
   tier: number;
   mesh: THREE.Group;
@@ -123,6 +190,16 @@ interface ToyEntity {
   isGolden: boolean;
   bobPhase: number;
   magnetPulling: boolean;
+  // v5 AI / Destructible extensions
+  aiKind?: 'flee_frog' | 'flee_mouse' | 'flee_bug' | 'splitter' | 'aerial_heli' | 'aerial_plane' | 'domino';
+  aiVel?: THREE.Vector3;
+  aiPhase?: number;
+  dominoFallen?: boolean;
+  dominoChainId?: number;
+  dominoIndex?: number;
+  dominoFallAngle?: number;
+  dominoDirX?: number;
+  dominoDirZ?: number;
 }
 
 interface PatrolEntity {
@@ -131,12 +208,14 @@ interface PatrolEntity {
   shadowMesh: THREE.Mesh;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  baseSpeed: number;
   radius: number;
   reqRadius: number;
   hitRadius: number;
   growth: number;
   collected: boolean;
   stealCooldown: number;
+  stolenToys: ToyEntity[];
 }
 
 interface BumperEntity {
@@ -147,6 +226,7 @@ interface BumperEntity {
   radius: number;
   pulse: number;
   collected: boolean;
+  roaming: boolean;
 }
 
 interface FloatingPopup {
@@ -214,7 +294,13 @@ export class ToyboxEngine {
   private shadowsGroup = new THREE.Group();
   private bumpersGroup = new THREE.Group();
   private patrolsGroup = new THREE.Group();
+  private sandboxGroup = new THREE.Group();
+  private remotesGroup = new THREE.Group();
+  private bossGroup = new THREE.Group();
   private builtArena: BuiltArena | null = null;
+  private hemiLight: THREE.HemisphereLight;
+  private bridge: PlatformBridge;
+  public readonly mp = new MultiplayerManager();
 
   // Player hierarchy
   private playerRoot = new THREE.Group();
@@ -235,10 +321,13 @@ export class ToyboxEngine {
   private playerContactGeo: THREE.PlaneGeometry;
   private toyShadowMat: THREE.MeshBasicMaterial;
 
-  // Hint beacon & spinning top
+  // Hint beacon, player directional arrow & spinning top
   private hintBeacon = new THREE.Group();
   private beaconRing: THREE.Mesh;
   private beaconArrow: THREE.Mesh;
+  private playerHintArrow = new THREE.Group();
+  private toySpatialGrid = new SpatialGrid<ToyEntity>(9);
+  private spatialScratch: ToyEntity[] = [];
   private spinningTopObj: THREE.Group;
   private spinningTopAura?: THREE.Mesh;
 
@@ -266,6 +355,8 @@ export class ToyboxEngine {
   private keys = new Set<string>();
   private joyVec = new THREE.Vector2();
   private dragging = false;
+  private dragPtrId: number | null = null;
+  private introActive = false;
   private lastPtrX = 0;
   private lastPtrY = 0;
   private freeLookCooldown = 0;
@@ -370,16 +461,115 @@ export class ToyboxEngine {
   private lastPerfTime = 0;
   private elapsedReal = 0;
   private lastHudPush = 0;
-  private lastMinimapDraw = 0;
+  private lastMinimapDraw = -1;
   private frameId = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
+
+  // v4–v6 Stage, Campaign, Time-of-Day, Mutator, Form, Boss State
+  private activeStageId: StageId = 'playroom';
+  private activeSeasonId: SeasonId = 'classic';
+  private currentTimeOfDay: TimeOfDayId = 'morning';
+  private autoCycleTimer = 0;
+  private activeCampaignLevel: CampaignLevelDef | null = null;
+  private activeMutator: MutatorId = 'none';
+  private customSeed: number | null = null;
+  private toySeq = 0;
+  private goldenRainAccum = 0;
+
+  // Boss Toy state
+  private bossActive = false;
+  private bossHp = 0;
+  private bossMaxHp = 3;
+  private bossName = '';
+  private bossHpParts: THREE.Object3D[] = [];
+  private bossAuraRing: THREE.Mesh | null = null;
+  private bossHitCooldown = 0;
+  private bossShake = 0;
+
+  // Ball Form Evolution state
+  private activeForm: BallFormId = 'none';
+  private formTimer = 0;
+  private formChargeType: Exclude<BallFormId, 'none'> | null = null;
+  private formChargeCount = 0;
+  private formRingMesh: THREE.Mesh;
+  private formRingMat: THREE.MeshBasicMaterial;
+  private doubleJumpReady = false;
+
+  // Photo Mode & Highlight Clip Recording
+  private photoMode = false;
+  private photoYaw = 0.6;
+  private photoPitch = 0.42;
+  private photoZoom = 9.0;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private recording = false;
+  private clipUrl: string | null = null;
+
+  // Adaptive Quality Scaler
+  private fpsSamples: number[] = [];
+  private qualityStep = 0;
+  private qualityCheckAccum = 0;
+
+  // Audio helpers
+  private surfaceAudioAccum = 0;
+  private currentAudioSurface: 'wood' | 'rug' | 'soap' | 'sand' | 'tile' | 'water' = 'wood';
+  private selfEmote: EmoteId | null = null;
+  private selfEmoteTimer = 0;
+  private netSyncAccum = 0;
+
+  // Local 2P Split-Screen Brawl state
+  private brawlP2Root = new THREE.Group();
+  private brawlP2Mesh: THREE.Mesh;
+  private brawlP2Shadow: THREE.Mesh;
+  private brawlP2Pos = new THREE.Vector3(2.8, 0, 1.5);
+  private brawlP2Vel = new THREE.Vector3();
+  private brawlP2Yaw = 0;
+  private brawlP2Radius = START_RADIUS;
+  private brawlP2TargetRadius = START_RADIUS;
+  private brawlP2Tier = 1;
+  private brawlP2Score = 0;
+  private brawlP1Score = 0;
+  private brawlP2Grounded = true;
+  private brawlP2DashCharge = 0;
+  private brawlP2DashBurst = 0;
+  private brawlP2BumpCd = 0;
+  private brawlWinner: 'p1' | 'p2' | 'tie' | null = null;
+  private camera2: THREE.PerspectiveCamera;
+
+  // Remote multiplayer meshes
+  private remoteVisuals = new Map<string, { root: THREE.Group; ball: THREE.Mesh; ring: THREE.Mesh; crown: THREE.Mesh }>();
+  private onlineStatus = '';
+  private onlineConnectedPlayers: RemotePlayerState[] = [];
+
+  // Sandbox builder state
+  private sandboxSelectedKind: SandboxItemKind = 'spring';
+  private sandboxItems: SandboxItemDef[] = [];
+  private sandboxMeshes: Array<{ item: SandboxItemDef; group: THREE.Group; spawnAccum: number }> = [];
+  private raycaster = new THREE.Raycaster();
+  private pointerNdc = new THREE.Vector2();
+
+  // Collectible base highlight ring geo (reused)
+  private subtleRingGeo: THREE.RingGeometry;
+  private camRollTilt = 0;
+  private wasPausedByVisibility = false;
+  private mutedBeforeHidden: boolean | null = null;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.save = this.loadSaveData();
+    this.bridge = new DefaultPlatformBridge();
+    this.save = this.bridge.loadSave();
+    this.activeStageId = this.save.selectedStage || 'playroom';
+    this.activeSeasonId = this.save.seasonTheme || 'classic';
+    this.activeMutator = this.save.activeMutator || 'none';
+    this.sandboxItems = Array.isArray(this.save.sandboxItems) ? [...this.save.sandboxItems] : [];
+    this.sfx.setMusicVolume(this.save.musicVolume ?? 0.35);
+    this.currentTimeOfDay =
+      this.save.timeOfDayPref && this.save.timeOfDayPref !== 'auto'
+        ? this.save.timeOfDayPref
+        : STAGES.find((s) => s.id === this.activeStageId)?.defaultTimeOfDay ?? 'morning';
 
     // Renderer tuned for sunlit 60 FPS WebGL with software-WebGL guard
     this.renderer = new THREE.WebGLRenderer({
@@ -406,15 +596,16 @@ export class ToyboxEngine {
     this.scene.background = new THREE.Color(COLORS.SKY_FOG);
     this.scene.fog = new THREE.FogExp2(COLORS.SKY_FOG, 0.011);
 
-    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.1, 200);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.1, 380);
+    this.camera2 = new THREE.PerspectiveCamera(54, Math.max(0.5, (w * 0.5) / h), 0.1, 380);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.24;
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight(0xa6d2ff, 0xb87c45, 0.44);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0xa6d2ff, 0xb87c45, 0.44);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffdea0, 1.15);
     this.sunLight.position.set(-22, 30, 24);
@@ -439,8 +630,19 @@ export class ToyboxEngine {
     this.textures = createProceduralTextures(maxAniso);
     this.mats = new MaterialLibrary(this.textures);
     this.toyGeos = new ToyGeometryPool();
+    this.subtleRingGeo = new THREE.RingGeometry(0.45, 0.56, 20);
+    this.subtleRingGeo.rotateX(-Math.PI / 2);
 
-    this.scene.add(this.arenaGroup, this.shadowsGroup, this.toysGroup, this.bumpersGroup, this.patrolsGroup);
+    this.scene.add(
+      this.arenaGroup,
+      this.shadowsGroup,
+      this.toysGroup,
+      this.bumpersGroup,
+      this.patrolsGroup,
+      this.sandboxGroup,
+      this.remotesGroup,
+      this.bossGroup
+    );
 
     this.playerContactGeo = new THREE.PlaneGeometry(2, 2);
     this.playerContactGeo.rotateX(-Math.PI / 2);
@@ -556,6 +758,23 @@ export class ToyboxEngine {
     this.hintBeacon.visible = false;
     this.scene.add(this.hintBeacon);
 
+    // Floating directional 3D hint arrow orbiting the player ball
+    const pArrowCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.32, 0.85, 10),
+      this.mats.get(COLORS.GOLD, 'metal', 0.82)
+    );
+    pArrowCone.rotation.x = Math.PI / 2;
+    pArrowCone.position.z = 0.25;
+    const pArrowStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.45, 8),
+      this.mats.get(COLORS.CORAL, 'plastic', 0.55)
+    );
+    pArrowStem.rotation.x = Math.PI / 2;
+    pArrowStem.position.z = -0.3;
+    this.playerHintArrow.add(pArrowCone, pArrowStem);
+    this.playerHintArrow.visible = false;
+    this.scene.add(this.playerHintArrow);
+
     // Spinning Top event toy
     const builtTop = buildToyMesh('spinning_top', 0, this.mats, this.toyGeos);
     this.spinningTopObj = builtTop.group;
@@ -590,8 +809,105 @@ export class ToyboxEngine {
     if (this.particleInstanced.instanceColor) this.particleInstanced.instanceColor.needsUpdate = true;
     this.scene.add(this.particleInstanced);
 
+    // Ball Form Evolution floating aura ring
+    this.formRingMat = new THREE.MeshBasicMaterial({
+      color: COLORS.CORAL,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.formRingMesh = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.09, 10, 28), this.formRingMat);
+    this.formRingMesh.rotation.x = Math.PI / 2;
+    this.formRingMesh.visible = false;
+    this.scene.add(this.formRingMesh);
+
+    // Local 2P Split-Screen P2 ball
+    this.brawlP2Mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 24, 18),
+      this.mats.createPlayerBallMaterial(COLORS.SKY, 0xd8f3ff)
+    );
+    this.brawlP2Mesh.castShadow = !this.isSoftwareGl;
+    this.brawlP2Root.add(this.brawlP2Mesh);
+    this.brawlP2Root.visible = false;
+    this.scene.add(this.brawlP2Root);
+    this.brawlP2Shadow = new THREE.Mesh(
+      this.playerContactGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: this.textures.contactShadowMap,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false,
+      })
+    );
+    this.brawlP2Shadow.visible = false;
+    this.scene.add(this.brawlP2Shadow);
+
+    // Wire Multiplayer callbacks
+    this.mp.setCallbacks({
+      onStatusChange: (_status, detail) => {
+        this.onlineStatus = detail ?? '';
+        this.pushHudSnapshot(true);
+      },
+      onPlayersChange: (players) => {
+        this.onlineConnectedPlayers = players;
+        this.syncRemoteVisuals(players);
+        this.pushHudSnapshot(true);
+      },
+      onMatchStart: (payload: RoomStartPayload) => {
+        this.activeStageId = payload.stage;
+        this.customSeed = payload.seed;
+        this.startGame(this.selectedDiffIdx, 'multiplayer');
+        this.callbacks.onToast(`ONLINE ${payload.mode.toUpperCase()} STARTED!`, 2200);
+      },
+      onToyCollected: (toyKey) => {
+        const t = this.toys.find((item) => item.id === toyKey && !item.collected);
+        if (t) {
+          t.collected = true;
+          t.mesh.visible = false;
+          t.shadowMesh.visible = false;
+          if (!t.isBonus) this.collectedGoal++;
+        }
+      },
+      onBumpSteal: (attackerId, victimId, amount) => {
+        if (victimId === this.mp.selfId) {
+          this.knockLooseStuckToys(Math.min(amount, this.stuckRecords.length));
+          this.sfx.playBumpLoseToy();
+          this.trauma = 0.45;
+          this.spawnPopup('BUMPED!', '#FF6B6B', this.pos.x, this.pos.y + 1.8, this.pos.z, 1.3);
+        } else if (attackerId === this.mp.selfId) {
+          this.targetRadius = Math.min(this.maxAllowedRadius(), this.targetRadius + 0.08 * amount);
+          this.spawnPopup(`+${amount} STEAL!`, '#FFD129', this.pos.x, this.pos.y + 1.8, this.pos.z, 1.3);
+        }
+      },
+      onBossDamage: (dmg) => {
+        if (this.bossActive && this.bossHp > 0) {
+          this.bossHp = Math.max(0, this.bossHp - dmg);
+          this.updateBossVisualHp();
+          if (this.bossHp === 0) this.defeatBossToy();
+        }
+      },
+      onEmote: (_pid, emote) => {
+        this.sfx.playEmotePop();
+        const em = EMOTES.find((e) => e.id === emote);
+        if (em) this.pushHudSnapshot(true);
+      },
+    });
+
+    // Wire YouTube Playables platform audio/pause hooks
+    this.bridge.onAudioChange?.((enabled) => {
+      this.sfx.setMuted(!enabled);
+      this.pushHudSnapshot(true);
+    });
+    this.bridge.onPauseChange?.((paused) => {
+      if (paused && this.phase === 'playing') this.togglePause();
+    });
+
     // Initial live title arena
     this.rebuildArenaForPreset(DIFFICULTIES[this.selectedDiffIdx]);
+    this.applyTimeOfDayImmediate(this.currentTimeOfDay);
     this.spawnDemoToysForTitle();
 
     if (!this.isSoftwareGl) {
@@ -607,27 +923,10 @@ export class ToyboxEngine {
     this.tick();
   }
 
-  private loadSaveData(): SaveData {
-    try {
-      const rawV3 = localStorage.getItem(SAVE_KEY);
-      if (rawV3) return normalizeSave(JSON.parse(rawV3));
-      const legacy = localStorage.getItem(LEGACY_SAVE_KEY);
-      if (legacy) {
-        return normalizeSave({ records: JSON.parse(legacy) });
-      }
-    } catch {
-      // Ignore corrupt storage
-    }
-    return normalizeSave(null);
-  }
-
   private persistSave(): void {
-    this.save.totalStars = sumTotalStars(this.save.records);
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(this.save));
-    } catch {
-      // Ignore quota errors
-    }
+    this.save.totalStars = sumTotalStars(this.save.records, this.save.campaignProgress);
+    this.save.sandboxItems = this.sandboxItems;
+    this.bridge.saveSave(this.save);
     this.callbacks.onSaveChange({ ...this.save });
   }
 
@@ -638,6 +937,10 @@ export class ToyboxEngine {
   public setMinimapCanvas(canvas: HTMLCanvasElement | null): void {
     this.minimapCanvas = canvas;
     this.minimapCtx = canvas ? canvas.getContext('2d') : null;
+    this.lastMinimapDraw = -1;
+    if (this.minimapCtx && this.phase === 'playing') {
+      this.drawMinimap();
+    }
   }
 
   public setPopupCanvas(canvas: HTMLCanvasElement | null): void {
@@ -647,6 +950,14 @@ export class ToyboxEngine {
       canvas.width = Math.max(1, this.container.clientWidth || window.innerWidth);
       canvas.height = Math.max(1, this.container.clientHeight || window.innerHeight);
     }
+  }
+
+  public setIntroActive(active: boolean): void {
+    this.introActive = active;
+  }
+
+  public unlockAudio(): void {
+    this.sfx.unlock();
   }
 
   public selectMode(mode: GameModeId): void {
@@ -734,6 +1045,268 @@ export class ToyboxEngine {
     this.ballPole2.visible = isClassic;
   }
 
+  public selectStage(stageId: StageId): void {
+    this.activeStageId = stageId;
+    this.save.selectedStage = stageId;
+    if (this.save.timeOfDayPref === 'auto') {
+      this.currentTimeOfDay = STAGES.find((s) => s.id === stageId)?.defaultTimeOfDay ?? 'morning';
+    }
+    this.persistSave();
+    if (this.phase === 'title') {
+      this.rebuildArenaForPreset(this.preset);
+      this.applyTimeOfDayImmediate(this.currentTimeOfDay);
+      this.spawnDemoToysForTitle();
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public setSeasonTheme(season: SeasonId): void {
+    this.activeSeasonId = season;
+    this.save.seasonTheme = season;
+    this.persistSave();
+    if (this.phase === 'title') {
+      this.rebuildArenaForPreset(this.preset);
+      this.spawnDemoToysForTitle();
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public setTimeOfDayPref(pref: TimeOfDayPref): void {
+    this.save.timeOfDayPref = pref;
+    if (pref !== 'auto') {
+      this.currentTimeOfDay = pref;
+      this.applyTimeOfDayImmediate(pref);
+    }
+    this.persistSave();
+    this.pushHudSnapshot(true);
+  }
+
+  public setMutator(mut: MutatorId): void {
+    this.activeMutator = mut;
+    this.save.activeMutator = mut;
+    this.persistSave();
+    this.pushHudSnapshot(true);
+  }
+
+  public updateSettings(patch: {
+    reducedShake?: boolean;
+    hapticsEnabled?: boolean;
+    hudScale?: number;
+    musicVolume?: number;
+    playerName?: string;
+    playerBadgeColor?: string;
+  }): void {
+    if (patch.reducedShake !== undefined) this.save.reducedShake = patch.reducedShake;
+    if (patch.hapticsEnabled !== undefined) this.save.hapticsEnabled = patch.hapticsEnabled;
+    if (patch.hudScale !== undefined) this.save.hudScale = Math.max(0.85, Math.min(1.25, patch.hudScale));
+    if (patch.musicVolume !== undefined) {
+      this.save.musicVolume = Math.max(0, Math.min(1, patch.musicVolume));
+      this.sfx.setMusicVolume(this.save.musicVolume);
+    }
+    if (patch.playerName !== undefined) this.save.playerName = patch.playerName.slice(0, 14) || 'Roller';
+    if (patch.playerBadgeColor !== undefined) this.save.playerBadgeColor = patch.playerBadgeColor;
+    this.persistSave();
+    this.pushHudSnapshot(true);
+  }
+
+  public startCampaignLevel(levelNum: number): void {
+    const def = CAMPAIGN_LEVELS.find((l) => l.level === levelNum);
+    if (!def) return;
+    this.activeCampaignLevel = def;
+    this.activeStageId = def.stage;
+    this.currentTimeOfDay = def.timeOfDay;
+    this.applyTimeOfDayImmediate(def.timeOfDay);
+    this.startGame(def.diffIdx, 'campaign');
+  }
+
+  public startChallengeSeed(seedCode: string): void {
+    this.customSeed = hashString(seedCode);
+    this.callbacks.onToast(`CHALLENGE SEED: ${seedCode.toUpperCase()}`, 2200);
+    this.startGame(this.selectedDiffIdx, 'classic');
+  }
+
+  public triggerEmote(emote: EmoteId): void {
+    this.selfEmote = emote;
+    this.selfEmoteTimer = 2.6;
+    this.sfx.playEmotePop();
+    this.mp.sendEmote(emote);
+    const em = EMOTES.find((e) => e.id === emote);
+    if (em) {
+      this.spawnPopup(`${em.symbol} ${em.label}!`, em.color, this.pos.x, this.pos.y + this.radius + 1.2, this.pos.z, 1.25);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public hostOnlineRoom(code: string, mode: OnlineModeId): void {
+    this.mp.hostRoom(code, mode);
+    this.pushHudSnapshot(true);
+  }
+
+  public joinOnlineRoom(code: string): void {
+    this.mp.joinRoom(code);
+    this.pushHudSnapshot(true);
+  }
+
+  public launchOnlineMatch(): void {
+    const seed = Math.floor(Math.random() * 999999) + 1;
+    this.customSeed = seed;
+    const payload: RoomStartPayload = {
+      mode: this.mp.onlineMode,
+      stage: this.activeStageId,
+      seed,
+      startedAt: Date.now(),
+    };
+    this.mp.sendStartMatch(payload);
+    this.startGame(this.selectedDiffIdx, 'multiplayer');
+  }
+
+  public leaveOnlineRoom(): void {
+    this.mp.disconnect();
+    this.clearRemoteVisuals();
+    this.onlineConnectedPlayers = [];
+    this.onlineStatus = '';
+    this.pushHudSnapshot(true);
+  }
+
+  public setSandboxItemKind(kind: SandboxItemKind): void {
+    this.sandboxSelectedKind = kind;
+    this.pushHudSnapshot(true);
+  }
+
+  public resetSandboxRoom(): void {
+    this.sandboxItems = [];
+    this.rebuildSandboxVisuals();
+    this.persistSave();
+    this.callbacks.onToast('SANDBOX CLEARED!', 1400);
+    this.pushHudSnapshot(true);
+  }
+
+  public getSandboxShareCode(): string {
+    return encodeSandboxCode(this.sandboxItems);
+  }
+
+  public togglePhotoMode(): void {
+    if (this.phase !== 'playing' && !this.photoMode) return;
+    this.photoMode = !this.photoMode;
+    if (this.photoMode) {
+      this.photoYaw = this.camYaw + 0.35;
+      this.photoPitch = 0.36;
+      this.photoZoom = Math.max(5.5, this.radius * 4.5);
+      this.keys.clear();
+      this.dashHeld = false;
+      this.sfx.playClick();
+      this.callbacks.onToast('PHOTO MODE · DRAG TO ORBIT, SCROLL TO ZOOM', 2000);
+      const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const tx = this.pos.x;
+      const ty = this.pos.y + this.radius * 0.9;
+      const tz = this.pos.z;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(
+        tx + Math.sin(this.photoYaw) * Math.cos(this.photoPitch) * this.photoZoom,
+        ty + Math.sin(this.photoPitch) * this.photoZoom,
+        tz + Math.cos(this.photoYaw) * Math.cos(this.photoPitch) * this.photoZoom
+      );
+      this.camera.lookAt(tx, ty, tz);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.lastPerfTime = performance.now();
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public adjustPhotoZoom(delta: number): void {
+    this.photoZoom = THREE.MathUtils.clamp(this.photoZoom + delta, 3.2, 22.0);
+  }
+
+  public takePhotoSnapshot(options: { vignette?: boolean; bokeh?: boolean; sticker?: string } = {}): string {
+    this.renderer.render(this.scene, this.camera);
+    const src = this.renderer.domElement;
+    const out = document.createElement('canvas');
+    out.width = src.width;
+    out.height = src.height;
+    const ctx = out.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(src, 0, 0);
+      if (options.vignette) {
+        const g = ctx.createRadialGradient(out.width / 2, out.height / 2, out.height * 0.25, out.width / 2, out.height / 2, out.width * 0.68);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(18,22,36,0.52)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, out.width, out.height);
+      }
+      if (options.bokeh) {
+        ctx.fillStyle = 'rgba(255, 244, 196, 0.22)';
+        for (let i = 0; i < 14; i++) {
+          const rx = ((i * 197) % 100) * 0.01 * out.width;
+          const ry = ((i * 113) % 100) * 0.01 * out.height;
+          ctx.beginPath();
+          ctx.arc(rx, ry, 18 + (i % 4) * 14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (options.sticker) {
+        ctx.font = `900 ${Math.round(Math.min(out.width, out.height) * 0.075)}px "Lilita One", system-ui, sans-serif`;
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#FFD129';
+        ctx.strokeStyle = '#333847';
+        ctx.lineWidth = 8;
+        ctx.strokeText(options.sticker, out.width - 36, out.height - 36);
+        ctx.fillText(options.sticker, out.width - 36, out.height - 36);
+      }
+    }
+    this.sfx.playShutterSnap();
+    return out.toDataURL('image/png');
+  }
+
+  public toggleClipRecording(): void {
+    if (this.recording && this.mediaRecorder) {
+      this.mediaRecorder.stop();
+      this.recording = false;
+      this.pushHudSnapshot(true);
+      return;
+    }
+    try {
+      const canvas = this.renderer.domElement as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream };
+      if (!canvas.captureStream || typeof MediaRecorder === 'undefined') {
+        this.callbacks.onToast('CLIP RECORDING NOT SUPPORTED IN THIS BROWSER', 2200);
+        return;
+      }
+      const stream = canvas.captureStream(30);
+      this.recordedChunks = [];
+      const mr = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : undefined });
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) this.recordedChunks.push(ev.data);
+      };
+      mr.onstop = () => {
+        if (this.clipUrl) URL.revokeObjectURL(this.clipUrl);
+        const blob = new Blob(this.recordedChunks, { type: 'video/webm' });
+        this.clipUrl = URL.createObjectURL(blob);
+        this.callbacks.onToast('CLIP READY! CLICK SAVE CLIP TO DOWNLOAD.', 2400);
+        this.pushHudSnapshot(true);
+      };
+      mr.start();
+      this.mediaRecorder = mr;
+      this.recording = true;
+      this.callbacks.onToast('RECORDING HIGHLIGHT CLIP...', 1600);
+    } catch {
+      this.recording = false;
+      this.callbacks.onToast('COULD NOT START CLIP RECORDING', 2000);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public downloadLatestClip(): void {
+    if (!this.clipUrl) return;
+    const a = document.createElement('a');
+    a.href = this.clipUrl;
+    a.download = `toybox-highlight-${Date.now()}.webm`;
+    a.click();
+  }
+
   public startGame(diffIdx = this.selectedDiffIdx, mode: GameModeId = this.mode): void {
     const wasTitle = this.phase === 'title';
     if (wasTitle) {
@@ -744,17 +1317,26 @@ export class ToyboxEngine {
       this.swoopTimer = 0;
     }
 
+    this.photoMode = false;
     this.mode = mode;
+    if (mode !== 'campaign') this.activeCampaignLevel = null;
     this.selectedDiffIdx = diffIdx;
     this.preset = DIFFICULTIES[diffIdx];
-    // Daily 90s uses deterministic seeded layout & toy spawning
-    this.rng = mode === 'daily' ? createSeededRng(getDailySeed()) : Math.random;
+    this.rng =
+      mode === 'daily'
+        ? createSeededRng(getDailySeed())
+        : this.customSeed !== null
+          ? createSeededRng(this.customSeed)
+          : Math.random;
+    this.customSeed = null;
 
     this.rebuildArenaForPreset(this.preset);
+    this.applyTimeOfDayImmediate(this.currentTimeOfDay);
     this.clearDynamicEntities();
 
     this.phase = 'playing';
-    const startR = mode === 'tinygiant' ? TINY_START_RADIUS : START_RADIUS;
+    const tinyMut = this.activeMutator === 'tiny_world';
+    const startR = mode === 'tinygiant' || tinyMut ? TINY_START_RADIUS : START_RADIUS;
     this.radius = startR;
     this.targetRadius = startR;
     this.tier = 1;
@@ -811,7 +1393,11 @@ export class ToyboxEngine {
           ? 90
           : mode === 'tinygiant'
             ? 60
-            : null;
+            : mode === 'classic' && this.preset.id === 'hard'
+              ? 195
+              : mode === 'classic' && this.preset.id === 'impossible'
+                ? 235
+                : null;
     this.hintsLeft = mode === 'zen' ? 99 : MAX_HINTS;
     this.hintsUsed = 0;
     this.hintTarget = null;
@@ -831,6 +1417,7 @@ export class ToyboxEngine {
     this.topDropTimer = this.preset.topDropInterval;
     this.spinningTopObj.visible = false;
     this.hintBeacon.visible = false;
+    this.playerHintArrow.visible = false;
     this.ballRollPivot.quaternion.identity();
     this.keys.clear();
 
@@ -842,8 +1429,11 @@ export class ToyboxEngine {
       this.addToy(tType, 1, 0, sampleGround(0, tz, this.layout).height, tz, i === 2 || i === 4, false);
     }
 
-    // Populate Toys across all 5 zones
-    const t1Zones: ZoneId[] = ['hub', 'hub', 'nook', 'nook', 'craft', 'bay'];
+    // Populate Toys across all 5 zones (Hard & Impossible push scarce starters into outer wings!)
+    const t1Zones: ZoneId[] =
+      this.preset.arenaSize >= 90
+        ? ['nook', 'craft', 'bay', 'loft', 'nook', 'craft']
+        : ['hub', 'nook', 'craft', 'bay', 'loft', 'hub'];
     for (let i = 0; i < this.preset.smallCount; i++) {
       const zone = t1Zones[i % t1Zones.length];
       const sp = pickZoneSpawn(zone, this.layout, this.rng);
@@ -894,16 +1484,27 @@ export class ToyboxEngine {
     // Hazards (disabled in Zen Free-Roll for pure relaxing fun!)
     if (mode !== 'zen') {
       for (let i = 0; i < this.preset.bumperCount; i++) {
-        const bZone: ZoneId = i % 3 === 0 ? 'craft' : i % 3 === 1 ? 'hub' : 'nook';
-        const sp = pickZoneSpawn(bZone, this.layout, this.rng, 2.4);
+        const bZones: ZoneId[] = ['craft', 'hub', 'nook', 'bay', 'loft'];
+        const bZone: ZoneId = bZones[i % bZones.length];
+        const sp = pickZoneSpawn(bZone, this.layout, this.rng, 3.0);
+        const isRoaming = i < this.preset.roamingBumperCount;
         const bMesh = new THREE.Group();
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.04, 1.18, 16), this.mats.get(COLORS.CORAL, 'plastic'));
+        const cyl = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.92, 1.04, 1.18, 14),
+          this.mats.get(isRoaming ? COLORS.ORANGE : COLORS.CORAL, 'plastic')
+        );
         cyl.position.y = 0.59;
         cyl.castShadow = !this.isSoftwareGl;
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.16, 9, 20), this.mats.get(COLORS.YELLOW, 'rubber'));
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(1.0, 0.16, 8, 18),
+          this.mats.get(isRoaming ? COLORS.GOLD : COLORS.YELLOW, 'rubber')
+        );
         ring.rotation.x = Math.PI / 2;
         ring.position.y = 0.65;
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 0.16, 16), this.mats.get(COLORS.CREAM, 'plastic'));
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.68, 0.72, 0.16, 14),
+          this.mats.get(COLORS.CREAM, 'plastic')
+        );
         cap.position.y = 1.22;
         bMesh.add(cyl, ring, cap);
         bMesh.position.set(sp.x, sp.y, sp.z);
@@ -915,60 +1516,209 @@ export class ToyboxEngine {
         this.shadowsGroup.add(sh);
 
         const ang = this.rng() * Math.PI * 2;
+        const bSpd = isRoaming ? Math.max(2.6, this.preset.bumperSpeed) : 0;
         this.bumpers.push({
           mesh: bMesh,
           shadowMesh: sh,
           pos: new THREE.Vector3(sp.x, sp.y, sp.z),
-          vel: this.preset.bumperActive ? new THREE.Vector3(Math.cos(ang) * 2.5, 0, Math.sin(ang) * 2.5) : new THREE.Vector3(),
+          vel: isRoaming ? new THREE.Vector3(Math.cos(ang) * bSpd, 0, Math.sin(ang) * bSpd) : new THREE.Vector3(),
           radius: 1.06,
           pulse: 0,
           collected: false,
+          roaming: isRoaming,
         });
       }
 
-      // Wind-Up Robots & RC Cars patrolling zones
+      // Wind-Up Robots, RC Cars & active Toy-Stealing Roombas patrolling giant zones
       const addPatrol = (kind: PatrolEntity['kind'], zone: ZoneId, spd: number) => {
-        const sp = pickZoneSpawn(zone, this.layout, this.rng, 2.5);
+        const sp = pickZoneSpawn(zone, this.layout, this.rng, 3.0);
         const built = buildToyMesh(kind, Math.floor(this.rng() * PALETTE.length), this.mats, this.toyGeos);
         built.group.position.set(sp.x, sp.y, sp.z);
         this.patrolsGroup.add(built.group);
 
         const sh = new THREE.Mesh(this.playerContactGeo, this.toyShadowMat);
         sh.position.set(sp.x, sp.y + 0.068, sp.z);
-        sh.scale.setScalar(kind === 'roomba' ? 1.1 : 0.85);
+        sh.scale.setScalar(kind === 'roomba' ? 1.15 : 0.88);
         this.shadowsGroup.add(sh);
 
         const ang = this.rng() * Math.PI * 2;
+        const finalSpd = spd * (kind === 'roomba' ? 1 : this.preset.patrolSpeedMult);
         this.patrols.push({
           kind,
           mesh: built.group,
           shadowMesh: sh,
           pos: new THREE.Vector3(sp.x, sp.y, sp.z),
-          vel: new THREE.Vector3(Math.cos(ang) * spd, 0, Math.sin(ang) * spd),
-          radius: kind === 'roomba' ? 0.92 : 0.68,
+          vel: new THREE.Vector3(Math.cos(ang) * finalSpd, 0, Math.sin(ang) * finalSpd),
+          baseSpeed: finalSpd,
+          radius: kind === 'roomba' ? 0.94 : 0.7,
           reqRadius: kind === 'roomba' ? TIER3_RADIUS : TIER2_RADIUS,
-          hitRadius: kind === 'roomba' ? 0.95 : 0.72,
-          growth: kind === 'roomba' ? 0.14 : 0.085,
+          hitRadius: kind === 'roomba' ? 0.98 : 0.74,
+          growth: kind === 'roomba' ? 0.16 : 0.095,
           collected: false,
-          stealCooldown: 1.5,
+          stealCooldown: 1.4,
+          stolenToys: [],
         });
       };
 
+      const pZones: ZoneId[] = ['craft', 'nook', 'bay', 'hub', 'loft'];
       for (let i = 0; i < this.preset.robotCount; i++) {
-        addPatrol('wind_up_robot', i % 2 === 0 ? 'craft' : 'nook', 2.6);
+        addPatrol('wind_up_robot', pZones[i % pZones.length], 3.1);
       }
       for (let i = 0; i < this.preset.rcCount; i++) {
-        addPatrol('rc_car', i % 2 === 0 ? 'hub' : 'bay', 3.9);
+        addPatrol('rc_car', pZones[(i + 2) % pZones.length], 4.4);
       }
-      if (this.preset.hasRoomba) {
-        addPatrol('roomba', 'hub', 3.1);
+      for (let i = 0; i < this.preset.roombaCount; i++) {
+        addPatrol('roomba', pZones[(i + 1) % 4], Math.max(3.0, this.preset.roombaSpeed));
       }
     }
 
     const modeMeta = GAME_MODES.find((m) => m.id === mode);
+    this.activeForm = 'none';
+    this.formTimer = 0;
+    this.formChargeType = null;
+    this.formChargeCount = 0;
+    this.formRingMesh.visible = false;
+    this.doubleJumpReady = false;
+    this.brawlWinner = null;
+
+    // Reset 2P Split-Screen player 2
+    const isBrawl = mode === 'brawl';
+    this.brawlP2Root.visible = isBrawl;
+    this.brawlP2Shadow.visible = isBrawl;
+    if (isBrawl) {
+      this.pos.set(-2.6, 0, this.layout.trainTrack.centerZ);
+      this.brawlP2Pos.set(2.6, 0, this.layout.trainTrack.centerZ);
+      this.brawlP2Vel.set(0, 0, 0);
+      this.brawlP2Radius = START_RADIUS;
+      this.brawlP2TargetRadius = START_RADIUS;
+      this.brawlP2Tier = 1;
+      this.brawlP1Score = 0;
+      this.brawlP2Score = 0;
+      this.timeRemaining = 90;
+    } else if (mode === 'multiplayer' && this.mp.onlineMode === 'royale') {
+      this.timeRemaining = 90;
+    } else if (mode === 'campaign' && this.activeCampaignLevel) {
+      this.timeRemaining = this.activeCampaignLevel.timeLimit;
+    }
+
+    // Spawn Destructible Structures (Domino Line cleanly on the flat hub lane below ramps, Pyramid & Cup Tower)
+    const domCount = this.activeCampaignLevel?.dominoCount ?? (this.preset.arenaSize >= 76 ? 24 : 16);
+    const rampBottomZ = this.layout.ramps[0]?.zLow ?? this.layout.loft.rect.maxZ + 6;
+    const domZ = Math.min(this.layout.trainTrack.centerZ - this.layout.trainTrack.radiusZ - 2.0, rampBottomZ + 2.1);
+    const domSpanX = Math.min(this.layout.halfX * 0.78, 22);
+    const domPts = buildDominoLinePoints(domCount, -domSpanX * 0.5, domZ, domSpanX, 1.05);
+    domPts.forEach((pt, idx) => {
+      const y = sampleGround(pt.x, pt.z, this.layout).height;
+      const t = this.addToy('domino', 1, pt.x, y, pt.z, true, false);
+      t.mesh.rotation.y = pt.yaw;
+      t.aiKind = 'domino';
+      t.dominoChainId = 1;
+      t.dominoIndex = idx;
+      t.dominoFallen = false;
+      t.dominoFallAngle = 0;
+      t.dominoDirX = Math.cos(pt.yaw);
+      t.dominoDirZ = -Math.sin(pt.yaw);
+    });
+    const pyrOffsets = buildPyramidOffsets(3, 0.54);
+    pyrOffsets.forEach((off) => {
+      this.addToy('alphabet_cube', 1, -this.layout.halfX * 0.56 + off.x, off.y, this.layout.halfZ * 0.55 + off.z, true, false);
+    });
+    const cupOffsets = buildCupTowerOffsets(3, 0.62, 0.52);
+    cupOffsets.forEach((off) => {
+      this.addToy('cup_piece', 1, this.layout.halfX * 0.48 + off.x, off.y, this.layout.halfZ * 0.48 + off.z, true, false);
+    });
+
+    // Spawn Alive AI Ecosystem (fleeing frogs/mice/bugs, splitters, aerial targets)
+    const aiFlee: Array<{ type: ToyType; aiKind: ToyEntity['aiKind'] }> = [
+      { type: 'frog', aiKind: 'flee_frog' },
+      { type: 'mouse', aiKind: 'flee_mouse' },
+      { type: 'bug', aiKind: 'flee_bug' },
+      { type: 'frog', aiKind: 'flee_frog' },
+    ];
+    aiFlee.forEach((cfg) => {
+      const sp = pickZoneSpawn(this.rng() < 0.5 ? 'hub' : 'nook', this.layout, this.rng);
+      const t = this.addToy(cfg.type, 1, sp.x, sp.y, sp.z, true, false);
+      t.aiKind = cfg.aiKind;
+      t.aiVel = new THREE.Vector3();
+      t.aiPhase = this.rng() * 6.28;
+      t.growth *= 2.0; // Double-value escaping toy!
+    });
+    const splitSp1 = pickZoneSpawn('hub', this.layout, this.rng);
+    const sp1 = this.addToy('matryoshka', 2, splitSp1.x, splitSp1.y, splitSp1.z, true, false);
+    sp1.aiKind = 'splitter';
+    const splitSp2 = pickZoneSpawn('craft', this.layout, this.rng);
+    const sp2 = this.addToy('gift_box', 2, splitSp2.x, splitSp2.y, splitSp2.z, true, true);
+    sp2.aiKind = 'splitter';
+
+    const aerial1 = this.addToy('helicopter', 2, -4, 3.2, 0, true, false);
+    aerial1.aiKind = 'aerial_heli';
+    aerial1.aiPhase = 0;
+    const aerial2 = this.addToy('paper_plane', 1, 5, 2.7, -2, true, false);
+    aerial2.aiKind = 'aerial_plane';
+    aerial2.aiPhase = 2.1;
+
+    // Spawn Ball Form Evolution Pickups
+    const formTypes: ToyType[] = ['form_turbo', 'form_spring', 'form_bubble', 'form_iron'];
+    formTypes.forEach((ft, i) => {
+      for (let c = 0; c < 2; c++) {
+        const zList: ZoneId[] = ['hub', 'nook', 'craft', 'loft', 'bay'];
+        const sp = pickZoneSpawn(zList[(i + c * 2) % zList.length], this.layout, this.rng);
+        this.addToy(ft, 1, sp.x, sp.y, sp.z, true, false);
+      }
+    });
+
+    // Spawn extra roaming bumpers under Bumper Madness mutator
+    if (this.activeMutator === 'bumper_madness' && mode !== 'zen') {
+      for (let i = 0; i < 4; i++) {
+        const sp = pickZoneSpawn(i % 2 === 0 ? 'hub' : 'craft', this.layout, this.rng, 2.4);
+        const bMesh = new THREE.Group();
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.96, 1.1, 14), this.mats.get(COLORS.ORANGE, 'plastic'));
+        cyl.position.y = 0.55;
+        bMesh.add(cyl);
+        bMesh.position.set(sp.x, sp.y, sp.z);
+        this.bumpersGroup.add(bMesh);
+        const sh = new THREE.Mesh(this.playerContactGeo, this.toyShadowMat);
+        sh.position.set(sp.x, sp.y + 0.068, sp.z);
+        this.shadowsGroup.add(sh);
+        const ang = this.rng() * Math.PI * 2;
+        this.bumpers.push({
+          mesh: bMesh,
+          shadowMesh: sh,
+          pos: new THREE.Vector3(sp.x, sp.y, sp.z),
+          vel: new THREE.Vector3(Math.cos(ang) * 4.2, 0, Math.sin(ang) * 4.2),
+          radius: 0.98,
+          pulse: 0,
+          collected: false,
+          roaming: true,
+        });
+      }
+    }
+
+    // Centerpiece Stage Boss Toy (on Classic, Campaign with bossEnabled, Multiplayer Co-op)
+    const shouldSpawnBoss =
+      mode === 'classic' ||
+      mode === 'multiplayer' ||
+      (mode === 'campaign' && (this.activeCampaignLevel?.bossEnabled ?? false));
+    if (shouldSpawnBoss) {
+      this.spawnBossToy(this.activeStageId);
+    }
+
+    // Sandbox Builder items
+    this.rebuildSandboxVisuals();
+
+    // Start reactive layered BGM & ambience
+    this.sfx.startMusic();
+    this.sfx.setMusicTier(1);
+    this.sfx.setRainAmbience(this.currentTimeOfDay === 'rainy');
+
     this.syncBodyState();
     this.callbacks.onZoneChange('hub');
-    this.callbacks.onToast(`${modeMeta?.name ?? 'CLASSIC'} · ROLL THE STAR TRAIL!`, 2400);
+    this.callbacks.onToast(
+      this.activeCampaignLevel
+        ? `LVL ${this.activeCampaignLevel.level}: ${this.activeCampaignLevel.title.toUpperCase()}`
+        : `${modeMeta?.name ?? 'CLASSIC'} · ROLL THE STAR TRAIL!`,
+      2400
+    );
     this.pushHudSnapshot(true);
     this.renderer.domElement.focus();
   }
@@ -1031,10 +1781,11 @@ export class ToyboxEngine {
     if (this.mode !== 'zen') this.hintsLeft--;
     this.hintsUsed++;
     this.hintTarget = best;
-    this.hintTimer = 6.5;
+    this.hintTimer = 9.0;
     this.hintBeacon.visible = true;
+    this.playerHintArrow.visible = true;
     this.pushHudSnapshot(true);
-    this.callbacks.onToast('FOLLOW THE GOLDEN BEACON!', 1600);
+    this.callbacks.onToast('FOLLOW THE GOLDEN ARROW & BEACON!', 1800);
   }
 
   public toggleMute(): void {
@@ -1075,10 +1826,10 @@ export class ToyboxEngine {
       this.dashCharge = 0;
       return;
     }
-    const power = 13.5 + this.dashCharge * 12.5;
+    const power = 15.8 + this.dashCharge * 15.2;
     this.vel.x = -Math.sin(this.headingYaw) * power;
     this.vel.z = -Math.cos(this.headingYaw) * power;
-    this.dashBurstTimer = 0.38 + this.dashCharge * 0.28;
+    this.dashBurstTimer = 0.44 + this.dashCharge * 0.34;
     this.squashVel = -9.5;
     this.trauma = Math.min(1, this.trauma + 0.32);
     this.sfx.playDashRelease();
@@ -1109,9 +1860,15 @@ export class ToyboxEngine {
       this.layout,
       this.mats,
       this.textures,
-      this.isSoftwareGl
+      this.isSoftwareGl,
+      this.activeStageId,
+      this.activeSeasonId
     );
-    const sd = Math.max(26, this.layout.halfX + 10);
+    this.applyTimeOfDayImmediate(this.currentTimeOfDay);
+    const sd = Math.max(34, Math.max(this.layout.halfX, this.layout.halfZ) + 12);
+    this.sunLight.position.set(-sd * 0.68, Math.max(38, sd * 0.92), sd * 0.72);
+    this.sunLight.shadow.camera.near = 4;
+    this.sunLight.shadow.camera.far = Math.max(130, sd * 3.3);
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
@@ -1124,11 +1881,17 @@ export class ToyboxEngine {
     while (this.shadowsGroup.children.length) this.shadowsGroup.remove(this.shadowsGroup.children[0]);
     while (this.bumpersGroup.children.length) this.bumpersGroup.remove(this.bumpersGroup.children[0]);
     while (this.patrolsGroup.children.length) this.patrolsGroup.remove(this.patrolsGroup.children[0]);
+    while (this.bossGroup.children.length) this.bossGroup.remove(this.bossGroup.children[0]);
     while (this.stuckToysPivot.children.length) this.stuckToysPivot.remove(this.stuckToysPivot.children[0]);
     this.toys = [];
     this.stuckRecords = [];
     this.bumpers = [];
     this.patrols = [];
+    this.bossActive = false;
+    this.bossHp = 0;
+    this.bossHpParts = [];
+    this.bossAuraRing = null;
+    this.toySeq = 0;
   }
 
   private spawnDemoToysForTitle(): void {
@@ -1172,7 +1935,7 @@ export class ToyboxEngine {
     z: number,
     isBonus: boolean,
     isGolden = false
-  ): void {
+  ): ToyEntity {
     const colorIdx = Math.floor(this.rng() * PALETTE.length);
     const built = buildToyMesh(type, colorIdx, this.mats, this.toyGeos);
     if (isGolden && type !== 'gold_star' && type !== 'magnet_pickup') {
@@ -1183,6 +1946,18 @@ export class ToyboxEngine {
         }
       });
     }
+    // Add subtle collectible floor ring highlight if no custom aura ring exists
+    let auraRing = built.auraRing;
+    if (!auraRing && !isBonus && this.phase === 'playing') {
+      const ringMat = this.mats.get(COLORS.MINT, 'plastic', 0.45);
+      const rMesh = new THREE.Mesh(this.subtleRingGeo, ringMat);
+      rMesh.position.y = 0.05;
+      rMesh.scale.setScalar(tier === 1 ? 0.72 : tier === 2 ? 1.15 : 1.5);
+      rMesh.visible = tier === 1;
+      built.group.add(rMesh);
+      auraRing = rMesh;
+    }
+
     built.group.position.set(x, y, z);
     built.group.rotation.y = this.rng() * Math.PI * 2;
     this.toysGroup.add(built.group);
@@ -1194,16 +1969,18 @@ export class ToyboxEngine {
     this.shadowsGroup.add(sh);
 
     const reqRadius = tier === 1 ? 0.0 : tier === 2 ? TIER2_RADIUS : TIER3_RADIUS;
+    const tinyMult = this.activeMutator === 'tiny_world' ? 1.8 : 1.0;
     const growth =
-      (tier === 1 ? 0.025 : tier === 2 ? 0.034 : 0.044) * this.preset.growthMult;
+      (tier === 1 ? 0.025 : tier === 2 ? 0.034 : 0.044) * this.preset.growthMult * tinyMult;
     const hitRadius = tier === 1 ? 0.38 : tier === 2 ? 0.58 : 0.85;
 
-    this.toys.push({
+    const entity: ToyEntity = {
+      id: `t_${++this.toySeq}`,
       type,
       tier,
       mesh: built.group,
       shadowMesh: sh,
-      auraRing: built.auraRing,
+      auraRing,
       pos: new THREE.Vector3(x, y, z),
       baseY: y,
       reqRadius,
@@ -1214,8 +1991,10 @@ export class ToyboxEngine {
       isGolden,
       bobPhase: this.rng() * Math.PI * 2,
       magnetPulling: false,
-    });
+    };
+    this.toys.push(entity);
     if (!isBonus) this.totalGoal++;
+    return entity;
   }
 
   private spawnPopup(
@@ -1318,6 +2097,7 @@ export class ToyboxEngine {
   }
 
   private triggerVictory(failedTimeout = false): void {
+    if (this.phase === 'victory') return;
     this.phase = 'victory';
     this.failedTimeout = failedTimeout;
     this.victorySlowMoTimer = 2.2;
@@ -1334,7 +2114,8 @@ export class ToyboxEngine {
       if (this.hintsUsed === 0) this.advanceMission('no_hint', 1, true);
 
       const pct = this.totalGoal > 0 ? this.collectedGoal / this.totalGoal : 1;
-      const stars = computeStars(pct, this.preset.targetPct, this.hintsUsed);
+      const targetPct = this.activeCampaignLevel?.targetPct ?? this.preset.targetPct;
+      const stars = computeStars(pct, targetPct, this.hintsUsed, this.elapsed, this.preset.parTimeSec);
       const rank = computeRank({
         pct,
         targetPct: this.preset.targetPct,
@@ -1344,7 +2125,8 @@ export class ToyboxEngine {
         mode: this.mode,
       });
 
-      const coinReward = 15 + stars * 12 + (rank === 'S+' ? 25 : rank === 'S' ? 15 : 0);
+      const mutMult = MUTATORS.find((m) => m.id === this.activeMutator)?.coinMult ?? 1;
+      const coinReward = Math.round((15 + stars * 12 + (rank === 'S+' ? 25 : rank === 'S' ? 15 : 0)) * mutMult);
       this.save.coins += coinReward;
       this.coinsEarnedThisRun += coinReward;
 
@@ -1352,6 +2134,12 @@ export class ToyboxEngine {
         const prev = this.save.records[this.preset.id];
         if (!prev || stars > prev.stars || (stars === prev.stars && this.elapsed < prev.bestTime)) {
           this.save.records[this.preset.id] = { stars, bestTime: this.elapsed, bestRank: rank };
+        }
+      } else if (this.mode === 'campaign' && this.activeCampaignLevel) {
+        const lvl = this.activeCampaignLevel.level;
+        const prev = this.save.campaignProgress[lvl];
+        if (!prev || stars > prev.stars || (stars === prev.stars && this.elapsed < prev.bestTime)) {
+          this.save.campaignProgress[lvl] = { stars, bestTime: this.elapsed };
         }
       } else if (this.mode === 'daily') {
         if (!this.save.dailyBestTime || this.elapsed < this.save.dailyBestTime) {
@@ -1367,21 +2155,61 @@ export class ToyboxEngine {
           this.save.timeTrialGhost = this.currentGhost.slice(0, 480);
         }
       }
+      this.bridge.submitScore(Math.round(pct * 1000 + this.maxCombo * 25), this.mode);
       this.persistSave();
+
+      // Auto-unlock new stages based on total stars!
+      const newTotalStars = sumTotalStars(this.save.records, this.save.campaignProgress);
+      STAGES.forEach((st) => {
+        if (newTotalStars >= st.unlockStars && !this.save.unlockedStages.includes(st.id)) {
+          this.save.unlockedStages.push(st.id);
+          this.callbacks.onToast(`NEW STAGE UNLOCKED: ${st.name.toUpperCase()}!`, 2800);
+        }
+      });
+    } else if (this.mode === 'brawl') {
+      this.brawlWinner =
+        this.brawlP1Score > this.brawlP2Score
+          ? 'p1'
+          : this.brawlP2Score > this.brawlP1Score
+            ? 'p2'
+            : 'tie';
     } else if (this.mode === 'endless' && this.radius * 2 > this.save.endlessBestSize) {
       this.save.endlessBestSize = this.radius * 2;
       this.persistSave();
     }
 
+    this.sfx.stopMusic();
     this.syncBodyState();
     this.pushHudSnapshot(true);
+  }
+
+  private buildOnlineLeaderboard(): LeaderboardEntry[] {
+    if (!this.mp.active && this.mode !== 'multiplayer') return [];
+    const list: Array<{ id: string; name: string; color: string; score: number; isSelf: boolean }> = [
+      {
+        id: this.mp.selfId,
+        name: this.save.playerName || 'You',
+        color: this.save.playerBadgeColor || '#FF6B6B',
+        score: Math.round(this.radius * 100) + this.totalRolled,
+        isSelf: true,
+      },
+      ...this.onlineConnectedPlayers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        score: Math.round(p.r * 100) + p.collected,
+        isSelf: false,
+      })),
+    ];
+    list.sort((a, b) => b.score - a.score);
+    return list.map((item, idx) => ({ ...item, isLeader: idx === 0 }));
   }
 
   private makeHudSnapshot(): HudSnapshot {
     const pct = this.totalGoal > 0 ? this.collectedGoal / this.totalGoal : 0;
     const rank = computeRank({
       pct,
-      targetPct: this.preset.targetPct,
+      targetPct: this.activeCampaignLevel?.targetPct ?? this.preset.targetPct,
       elapsed: this.elapsed,
       maxCombo: this.maxCombo,
       hintsUsed: this.hintsUsed,
@@ -1395,7 +2223,7 @@ export class ToyboxEngine {
       collectedGoal: this.collectedGoal,
       totalGoal: this.totalGoal,
       totalRolled: this.totalRolled,
-      targetPct: this.preset.targetPct,
+      targetPct: this.activeCampaignLevel?.targetPct ?? this.preset.targetPct,
       elapsed: this.elapsed,
       timeRemaining: this.timeRemaining,
       hintsLeft: this.hintsLeft,
@@ -1412,11 +2240,52 @@ export class ToyboxEngine {
       fortSmashed: this.fortSmashed,
       topActive: this.topActive,
       radiusMeters: this.radius * 2,
-      victoryStars: this.failedTimeout ? 0 : computeStars(pct, this.preset.targetPct, this.hintsUsed),
+      victoryStars: this.failedTimeout
+        ? 0
+        : computeStars(
+            pct,
+            this.activeCampaignLevel?.targetPct ?? this.preset.targetPct,
+            this.hintsUsed,
+            this.elapsed,
+            this.preset.parTimeSec
+          ),
       victoryPct: Math.round(pct * 100),
       victoryRank: rank,
       coinsEarned: this.coinsEarnedThisRun,
       failedTimeout: this.failedTimeout,
+      stageId: this.activeStageId,
+      seasonId: this.activeSeasonId,
+      timeOfDay: this.currentTimeOfDay,
+      mutatorId: this.activeMutator,
+      campaignLevel: this.activeCampaignLevel?.level ?? null,
+      bossName: this.bossName,
+      bossHp: this.bossHp,
+      bossMaxHp: this.bossMaxHp,
+      bossActive: this.bossActive,
+      activeForm: this.activeForm,
+      formRemaining: Math.max(0, this.formTimer),
+      formChargeType: this.formChargeType,
+      formChargeCount: this.formChargeCount,
+      photoMode: this.photoMode,
+      recording: this.recording,
+      clipReady: Boolean(this.clipUrl),
+      brawlP1Score: this.brawlP1Score,
+      brawlP2Score: this.brawlP2Score,
+      brawlP1Tier: this.tier,
+      brawlP2Tier: this.brawlP2Tier,
+      brawlWinner: this.brawlWinner,
+      onlineActive: this.mp.active,
+      onlineMode: this.mp.onlineMode,
+      onlineCode: this.mp.roomCode,
+      onlineStatus: this.onlineStatus,
+      onlinePlayers: this.onlineConnectedPlayers,
+      onlineLeaderboard: this.buildOnlineLeaderboard(),
+      sandboxSelectedKind: this.sandboxSelectedKind,
+      sandboxCount: this.sandboxItems.length,
+      hudScale: this.save.hudScale ?? 1,
+      reducedShake: Boolean(this.save.reducedShake),
+      musicVolume: this.save.musicVolume ?? 0.35,
+      hapticsEnabled: this.save.hapticsEnabled !== false,
     };
   }
 
@@ -1438,6 +2307,54 @@ export class ToyboxEngine {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+
+    // Online multiplayer floating name tags, leader crown, and emote bubbles
+    if ((this.mp.active || this.mode === 'multiplayer') && this.phase === 'playing') {
+      const board = this.buildOnlineLeaderboard();
+      const leaderId = board.find((e) => e.isLeader)?.id ?? null;
+      for (const p of this.onlineConnectedPlayers) {
+        this._projV.set(p.x, p.y + p.r * 2 + 0.9, p.z).project(this.camera);
+        if (this._projV.z > 1) continue;
+        const sx = (this._projV.x * 0.5 + 0.5) * w;
+        const sy = (-this._projV.y * 0.5 + 0.5) * h;
+        ctx.save();
+        const tag = `${p.id === leaderId ? '👑 ' : ''}${p.name}`;
+        ctx.font = '700 13px "Varela Round", system-ui, sans-serif';
+        const tw = ctx.measureText(tag).width + 14;
+        ctx.fillStyle = p.color || '#4DA8E0';
+        ctx.strokeStyle = '#333847';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(sx - tw / 2, sy - 11, tw, 22, 11);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(tag, sx, sy);
+        if (p.emote && p.emoteTimer > 0) {
+          const em = EMOTES.find((e) => e.id === p.emote);
+          if (em) {
+            ctx.font = '700 22px system-ui, sans-serif';
+            ctx.fillText(em.symbol, sx, sy - 26);
+          }
+        }
+        ctx.restore();
+      }
+      if (this.selfEmote && this.selfEmoteTimer > 0) {
+        this._projV.set(this.pos.x, this.pos.y + this.radius * 2 + 1.0, this.pos.z).project(this.camera);
+        if (this._projV.z <= 1) {
+          const sx = (this._projV.x * 0.5 + 0.5) * w;
+          const sy = (-this._projV.y * 0.5 + 0.5) * h;
+          const em = EMOTES.find((e) => e.id === this.selfEmote);
+          if (em) {
+            ctx.save();
+            ctx.font = '700 26px system-ui, sans-serif';
+            ctx.fillText(em.symbol, sx, sy);
+            ctx.restore();
+          }
+        }
+      }
+    }
+
     for (const p of this.popups) {
       this._projV.copy(p.worldPos).project(this.camera);
       if (this._projV.z > 1) continue;
@@ -1521,11 +2438,77 @@ export class ToyboxEngine {
       ctx.fill();
     }
 
-    // Patrol toys
+    // Patrol toys & Active Roombas (with stolen count indicator)
     for (const p of this.patrols) {
       if (p.collected) continue;
-      ctx.fillStyle = p.kind === 'roomba' ? '#3B4252' : '#E63946';
-      ctx.fillRect(toX(p.pos.x) - 2.5, toY(p.pos.z) - 2.5, 5, 5);
+      const rx = toX(p.pos.x);
+      const ry = toY(p.pos.z);
+      if (p.kind === 'roomba') {
+        ctx.fillStyle = '#3B4252';
+        ctx.strokeStyle = p.stolenToys.length > 0 ? '#FFD129' : '#FF6B6B';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 4.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#E63946';
+        ctx.beginPath();
+        ctx.moveTo(rx, ry - 3.6);
+        ctx.lineTo(rx + 3.2, ry);
+        ctx.lineTo(rx, ry + 3.6);
+        ctx.lineTo(rx - 3.2, ry);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Train cars on radar
+    if (this.builtArena) {
+      ctx.fillStyle = '#4DA8E0';
+      for (const tc of this.builtArena.trainCars) {
+        if (tc.rolled) continue;
+        ctx.beginPath();
+        ctx.arc(toX(tc.group.position.x), toY(tc.group.position.z), tc.isLoco ? 2.8 : 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Boss Toy marker on radar
+    if (this.bossActive && this.bossHp > 0) {
+      const bx = toX(this.layout.bossSpawn.x);
+      const by = toY(this.layout.bossSpawn.z);
+      ctx.strokeStyle = '#E63946';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.2 + Math.sin(this.elapsedReal * 6) * 1.4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#FFD129';
+      ctx.beginPath();
+      ctx.arc(bx, by, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Hint beacon line & pulsing target marker
+    const px = toX(this.pos.x);
+    const py = toY(this.pos.z);
+    if (this.hintTarget && !this.hintTarget.collected) {
+      const hx = toX(this.hintTarget.pos.x);
+      const hy = toY(this.hintTarget.pos.z);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 183, 3, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = '#FFB703';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 4.4 + Math.sin(this.elapsedReal * 10) * 1.6, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     // Spinning top pulsing indicator
@@ -1544,8 +2527,6 @@ export class ToyboxEngine {
     }
 
     // Player dot & facing notch
-    const px = toX(this.pos.x);
-    const py = toY(this.pos.z);
     ctx.fillStyle = this.feverTimer > 0 ? '#FFD129' : '#FF6B6B';
     ctx.strokeStyle = '#333847';
     ctx.lineWidth = 2;
@@ -1568,9 +2549,11 @@ export class ToyboxEngine {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    this.sfx.unlock();
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
+    if (this.introActive) return;
     if (e.repeat && ['Space', 'KeyP', 'Escape', 'KeyR', 'ShiftLeft', 'ShiftRight'].includes(e.code)) {
       return;
     }
@@ -1591,12 +2574,21 @@ export class ToyboxEngine {
       return;
     }
 
-    if (e.code === 'Escape' || e.code === 'KeyP') {
-      if (this.phase === 'playing' || this.phase === 'paused') this.togglePause();
+    if (e.code === 'Escape') {
+      if (this.photoMode) {
+        this.togglePhotoMode();
+      } else if (this.phase === 'playing' || this.phase === 'paused') {
+        this.togglePause();
+      }
       return;
     }
 
-    if (this.phase === 'playing') {
+    if (e.code === 'KeyP') {
+      if (this.phase === 'playing' || this.photoMode) this.togglePhotoMode();
+      return;
+    }
+
+    if (this.phase === 'playing' && !this.photoMode) {
       if (e.code === 'Space') {
         this.jumpBuffer = 0.14;
         this.jumpHeld = true;
@@ -1607,6 +2599,11 @@ export class ToyboxEngine {
       if (e.code === 'KeyC') this.cycleCamera();
       if (e.code === 'KeyH') this.triggerHint();
       if (e.code === 'KeyM') this.toggleMute();
+      // Emote pings 1-4
+      if (e.code === 'Digit1') this.triggerEmote('wave');
+      if (e.code === 'Digit2') this.triggerEmote('star');
+      if (e.code === 'Digit3') this.triggerEmote('laugh');
+      if (e.code === 'Digit4') this.triggerEmote('dash');
     }
   };
 
@@ -1626,50 +2623,110 @@ export class ToyboxEngine {
     this.keys.clear();
     this.joyVec.set(0, 0);
     this.dragging = false;
+    this.dragPtrId = null;
     this.jumpHeld = false;
     this.dashHeld = false;
   };
 
+  private onVisibilityChange = (): void => {
+    this.onBlur();
+    if (document.hidden) {
+      if (this.mutedBeforeHidden === null) {
+        this.mutedBeforeHidden = this.sfx.muted;
+      }
+      this.sfx.setMuted(true);
+      if (this.phase === 'playing' && !this.photoMode && this.mode !== 'multiplayer') {
+        this.wasPausedByVisibility = true;
+        this.togglePause();
+      }
+      this.sfx.setRainAmbience(false);
+    } else {
+      if (this.mutedBeforeHidden !== null) {
+        this.sfx.setMuted(this.mutedBeforeHidden);
+        this.mutedBeforeHidden = null;
+      }
+      if (this.wasPausedByVisibility) {
+        this.wasPausedByVisibility = false;
+        this.sfx.setRainAmbience(this.currentTimeOfDay === 'rainy');
+      }
+      this.lastPerfTime = performance.now();
+    }
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (this.photoMode) {
+      e.preventDefault();
+      this.adjustPhotoZoom(e.deltaY * 0.01);
+    }
+  };
+
   private onPointerDown = (e: PointerEvent): void => {
+    this.sfx.unlock();
     if (e.target !== this.renderer.domElement) return;
+    if (this.mode === 'sandbox' && this.phase === 'playing' && e.button === 0 && e.shiftKey) {
+      this.placeSandboxItemAtPointer(e);
+      return;
+    }
+    if (this.dragPtrId !== null) return;
+    this.dragPtrId = e.pointerId;
     this.dragging = true;
     this.lastPtrX = e.clientX;
     this.lastPtrY = e.clientY;
   };
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (!this.dragging || this.phase !== 'playing') return;
+    if (!this.dragging || e.pointerId !== this.dragPtrId) return;
     const dx = e.clientX - this.lastPtrX;
     const dy = e.clientY - this.lastPtrY;
     this.lastPtrX = e.clientX;
     this.lastPtrY = e.clientY;
+    if (this.photoMode) {
+      this.photoYaw -= dx * 0.008;
+      this.photoPitch = THREE.MathUtils.clamp(this.photoPitch + dy * 0.005, 0.08, 1.35);
+      return;
+    }
+    if (this.phase !== 'playing') return;
     this.camYaw -= dx * 0.007;
     this.camPitchOffset = THREE.MathUtils.clamp(this.camPitchOffset + dy * 0.004, -0.32, 0.44);
     this.freeLookCooldown = 0.55;
   };
 
-  private onPointerUp = (): void => {
-    this.dragging = false;
+  private onPointerUp = (e: PointerEvent): void => {
+    if (e.pointerId === this.dragPtrId || this.dragPtrId === null) {
+      this.dragging = false;
+      this.dragPtrId = null;
+    }
   };
 
   private onContextLost = (e: Event): void => {
     e.preventDefault();
+    this.callbacks.onToast('GRAPHICS CONTEXT LOST — RESTORING...', 2200);
+  };
+
+  private onContextRestored = (): void => {
+    this.rebuildArenaForPreset(this.preset);
+    this.applyTimeOfDayImmediate(this.currentTimeOfDay);
+    this.callbacks.onToast('GRAPHICS RESTORED!', 1600);
   };
 
   private bindEvents(): void {
-    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keydown', this.onKeyDown, { passive: false });
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
-    document.addEventListener('visibilitychange', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const w = Math.max(1, entry.contentRect.width);
-        const h = Math.max(1, entry.contentRect.height);
+        const w = Math.max(1, Math.floor(entry.contentRect.width));
+        const h = Math.max(1, Math.floor(entry.contentRect.height));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         this.camera.aspect = w / h;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(w, h);
@@ -1740,12 +2797,32 @@ export class ToyboxEngine {
       }
       this.spinningTopObj.position.set(this.topPos.x, 0, this.topPos.z);
       this.spinningTopObj.rotation.y += dt * 14;
-    } else if (this.phase === 'playing') {
+    } else if (this.phase === 'playing' && !this.photoMode) {
+      if (rawDt > 0.001 && !this.isSoftwareGl) {
+        this.fpsSamples.push(1 / rawDt);
+        this.qualityCheckAccum += dt;
+        if (this.qualityCheckAccum > 3.5 && this.fpsSamples.length > 20) {
+          const avg = this.fpsSamples.reduce((a, b) => a + b, 0) / this.fpsSamples.length;
+          this.fpsSamples = [];
+          this.qualityCheckAccum = 0;
+          if (avg < 36 && this.qualityStep < 2) {
+            this.qualityStep++;
+            if (this.builtArena) this.builtArena.dustMotes.visible = this.qualityStep < 2;
+            this.sunLight.castShadow = this.qualityStep === 0;
+          }
+        }
+      }
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
       } else {
         this.stepSimulation(dt);
+        this.updateBossToy(dt);
+        this.updateAiAndDominoes(dt);
+        this.updateSandboxFountains(dt);
+        if (this.mode === 'brawl') this.updateBrawlP2(dt);
+        if (this.mode === 'multiplayer' || this.mp.active) this.updateOnlineSync(dt);
       }
+      this.updateTimeOfDay(dt);
       this.updateParticles(dt);
       this.updateFortDebris(dt);
       this.updatePopups(dt);
@@ -1756,6 +2833,16 @@ export class ToyboxEngine {
         this.drawMinimap();
       }
       this.drawPopups();
+    } else if (this.photoMode) {
+      const tx = this.pos.x;
+      const ty = this.pos.y + this.radius * 0.9;
+      const tz = this.pos.z;
+      this.camera.position.set(
+        tx + Math.sin(this.photoYaw) * Math.cos(this.photoPitch) * this.photoZoom,
+        ty + Math.sin(this.photoPitch) * this.photoZoom,
+        tz + Math.cos(this.photoYaw) * Math.cos(this.photoPitch) * this.photoZoom
+      );
+      this.camera.lookAt(tx, ty, tz);
     } else if (this.phase === 'victory') {
       const slowScale = this.victorySlowMoTimer > 0 ? 0.35 : 0.75;
       this.victorySlowMoTimer = Math.max(0, this.victorySlowMoTimer - dt);
@@ -1771,7 +2858,38 @@ export class ToyboxEngine {
       this.updateFollowCamera(dt, true);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // Dual Split-Screen rendering for local 2P Brawl duel (disabled while in Photo Mode)
+    if (this.mode === 'brawl' && this.phase === 'playing' && !this.photoMode) {
+      const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const hw = Math.floor(w / 2);
+      this.renderer.setScissorTest(true);
+      this.camera.aspect = Math.max(0.5, hw / h);
+      this.camera.updateProjectionMatrix();
+      this.renderer.setViewport(0, 0, hw, h);
+      this.renderer.setScissor(0, 0, hw, h);
+      this.renderer.render(this.scene, this.camera);
+
+      this.camera2.aspect = Math.max(0.5, (w - hw) / h);
+      this.camera2.updateProjectionMatrix();
+      this.camera2.position.set(this.brawlP2Pos.x, this.brawlP2Pos.y + 5.6 + this.brawlP2Radius * 2.2, this.brawlP2Pos.z + 7.2 + this.brawlP2Radius * 2.0);
+      this.camera2.lookAt(this.brawlP2Pos.x, this.brawlP2Pos.y + this.brawlP2Radius, this.brawlP2Pos.z);
+      this.renderer.setViewport(hw, 0, w - hw, h);
+      this.renderer.setScissor(hw, 0, w - hw, h);
+      this.renderer.render(this.scene, this.camera2);
+      this.renderer.setScissorTest(false);
+    } else {
+      const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const targetAspect = w / h;
+      if (Math.abs(this.camera.aspect - targetAspect) > 0.005) {
+        this.camera.aspect = targetAspect;
+        this.camera.updateProjectionMatrix();
+      }
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.isSoftwareGl) this.afterDraw(this.tick);
     else this.frameId = requestAnimationFrame(this.tick);
@@ -1780,7 +2898,7 @@ export class ToyboxEngine {
   private updateAmbientWorld(dt: number): void {
     if (!this.builtArena) return;
     if (this.phase !== 'paused') {
-      this.trainPhase += dt * 0.42;
+      this.trainPhase += dt * 0.42 * this.preset.trainSpeedMult;
     }
     const { radiusX, radiusZ, centerX, centerZ } = this.layout.trainTrack;
     for (const tc of this.builtArena.trainCars) {
@@ -1819,9 +2937,15 @@ export class ToyboxEngine {
   }
 
   private animateToySparkles(dt: number): void {
+    const cullSq = 36 * 36;
+    const cx = this.camera.position.x;
+    const cz = this.camera.position.z;
     for (const toy of this.toys) {
       if (toy.collected) continue;
       if (toy.type === 'gold_star' || toy.type === 'magnet_pickup' || toy.isGolden) {
+        const dx = toy.pos.x - cx;
+        const dz = toy.pos.z - cz;
+        if (dx * dx + dz * dz > cullSq && !toy.magnetPulling) continue;
         toy.mesh.rotation.y += dt * (toy.type === 'magnet_pickup' ? 3.2 : 2.3);
         if (!toy.magnetPulling) {
           toy.mesh.position.y = toy.baseY + Math.sin(this.elapsedReal * 3.2 + toy.bobPhase) * 0.14;
@@ -1958,9 +3082,18 @@ export class ToyboxEngine {
     let moveZ = 0;
     let inputActive = false;
 
-    const arrowFwd = (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
+    // Sample interactive surface patch under the ball (soap, carpet, magnet strip, sand, butter, puddles)
+    const surf = sampleSurfaceAt(this.pos.x, this.pos.z, this.layout, this.activeStageId, this.currentTimeOfDay);
+    this.currentAudioSurface = surf.audioSurface;
+
+    // Mirror Controls mutator flips steering left/right for 2× coin challenge!
+    const steerSign = this.activeMutator === 'mirror_controls' ? -1 : 1;
+    const arrowFwd =
+      this.mode === 'brawl'
+        ? 0
+        : (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
     if (arrowFwd !== 0 && !this.dashHeld) {
-      moveX += -Math.sin(this.headingYaw) * arrowFwd;
+      moveX += -Math.sin(this.headingYaw) * arrowFwd * steerSign;
       moveZ += -Math.cos(this.headingYaw) * arrowFwd;
       inputActive = true;
       if (this.freeLookCooldown <= 0) {
@@ -1968,10 +3101,10 @@ export class ToyboxEngine {
       }
     }
 
-    let wx = this.joyVec.x;
+    let wx = this.joyVec.x * steerSign;
     let wz = this.joyVec.y;
-    if (this.keys.has('KeyA')) wx -= 1;
-    if (this.keys.has('KeyD')) wx += 1;
+    if (this.keys.has('KeyA')) wx -= 1 * steerSign;
+    if (this.keys.has('KeyD')) wx += 1 * steerSign;
     if (this.keys.has('KeyW')) wz -= 1;
     if (this.keys.has('KeyS')) wz += 1;
     const wLen = Math.hypot(wx, wz);
@@ -1985,7 +3118,6 @@ export class ToyboxEngine {
       moveX += dmx;
       moveZ += dmz;
       inputActive = true;
-      // Smoothly update heading toward WASD travel direction
       const desiredYaw = Math.atan2(-dmx, -dmz);
       this.headingYaw = blendYawToward(this.headingYaw, desiredYaw, Math.min(1, dt * 6));
       if (this.freeLookCooldown <= 0 && wz < -0.25) {
@@ -1993,10 +3125,63 @@ export class ToyboxEngine {
       }
     }
 
-    const feverMult = this.feverTimer > 0 ? 1.25 : 1.0;
-    const maxSpeed = (9.6 + (this.radius - START_RADIUS) * 2.2) * feverMult;
-    const accel = (this.grounded ? 27.5 : 16.5) * feverMult;
-    const damping = this.grounded ? 5.0 : 1.05;
+    // Active Ball Form Evolution timer & visual ring
+    if (this.formTimer > 0) {
+      this.formTimer = Math.max(0, this.formTimer - dt);
+      const meta = this.activeForm !== 'none' ? BALL_FORM_META[this.activeForm] : null;
+      this.formRingMesh.visible = true;
+      this.formRingMesh.position.set(this.pos.x, this.pos.y + this.radius * 0.9, this.pos.z);
+      this.formRingMesh.scale.setScalar(this.radius * (1.1 + Math.sin(this.elapsedReal * 8) * 0.08));
+      if (meta) this.formRingMat.color.setHex(meta.hex);
+      if (this.formTimer === 0) {
+        this.activeForm = 'none';
+        this.formRingMesh.visible = false;
+      }
+    }
+
+    // Golden Rain mutator bonus drops
+    if (this.activeMutator === 'golden_rain') {
+      this.goldenRainAccum += dt;
+      if (this.goldenRainAccum > 2.6) {
+        this.goldenRainAccum = 0;
+        const sp = pickZoneSpawn(Math.random() < 0.5 ? 'hub' : 'craft', this.layout);
+        this.addToy('gold_star', 1, sp.x, sp.y, sp.z, true, true);
+      }
+    }
+
+    // Smart Ball Inertia scaled smoothly with current radius (+18% traversal boost for huge maps)
+    const sizeMass = 1 + Math.max(0, this.radius - START_RADIUS) * 0.42;
+    const feverMult = this.feverTimer > 0 ? 1.32 : 1.0;
+    const turboFormMult = this.activeForm === 'turbo_car' ? 1.35 : 1.0;
+    const turboMutMult = this.activeMutator === 'turbo_everything' ? 1.3 : 1.0;
+    const maxSpeed = (11.4 + (this.radius - START_RADIUS) * 2.4) * feverMult * surf.speedBoost * turboFormMult * turboMutMult;
+    const accel = ((this.grounded ? 31.5 : 18.5) * feverMult * turboFormMult) / Math.pow(sizeMass, 0.35);
+    const damping = (this.grounded ? 4.8 : 1.05) * surf.friction;
+
+    // Spin-charge boosts faster on plush carpet zones!
+    if (this.dashHeld && this.grounded && surf.chargeBoost > 1.01) {
+      this.dashCharge = Math.min(1, this.dashCharge + dt * (surf.chargeBoost - 1) * 0.85);
+    }
+
+    // Foam & splash particles on slippery soap / puddle zones
+    if (this.grounded && (surf.kind === 'soap' || surf.kind === 'puddle') && Math.hypot(this.vel.x, this.vel.z) > 2.2 && Math.random() < 0.32) {
+      this._tmpV.set(this.pos.x, this.pos.y + 0.14, this.pos.z);
+      this.emitParticles(this._tmpV, 1, 'dust', surf.kind === 'soap' ? 0xe0f7ff : 0x72b6e6);
+    }
+
+    // Surface rolling sound feedback
+    const horizNow = Math.hypot(this.vel.x, this.vel.z);
+    if (this.grounded && horizNow > 2.2) {
+      this.surfaceAudioAccum += dt;
+      if (this.surfaceAudioAccum > 0.18) {
+        this.surfaceAudioAccum = 0;
+        this.sfx.tickSurfaceRoll(
+          dt + 0.18,
+          horizNow,
+          this.currentAudioSurface === 'water' ? 'soap' : this.currentAudioSurface
+        );
+      }
+    }
 
     if (inputActive) {
       const ml = Math.hypot(moveX, moveZ) || 1;
@@ -2015,129 +3200,144 @@ export class ToyboxEngine {
       this.vel.z *= damp;
     }
 
-    // Coyote time & Jump
-    if (this.grounded) this.coyote = 0.12;
-    else this.coyote = Math.max(0, this.coyote - dt);
+    // Coyote time, Jump & Spring Form double-jump!
+    if (this.grounded) {
+      this.coyote = 0.12;
+      this.doubleJumpReady = this.activeForm === 'spring_ball';
+    } else {
+      this.coyote = Math.max(0, this.coyote - dt);
+    }
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
-    if (this.jumpBuffer > 0 && this.coyote > 0) {
-      this.vel.y = 11.4;
+    if (this.jumpBuffer > 0 && (this.coyote > 0 || this.doubleJumpReady)) {
+      const isSpring = this.activeForm === 'spring_ball';
+      const isLowG = this.activeMutator === 'low_gravity' || this.activeForm === 'bubble_soap';
+      if (this.coyote <= 0) this.doubleJumpReady = false;
+      this.vel.y = (isSpring ? 15.2 : isLowG ? 13.4 : 11.4) / Math.pow(sizeMass, 0.16);
       this.grounded = false;
       this.coyote = 0;
       this.jumpBuffer = 0;
       this.squashVel = -6.8;
-      this.sfx.playBoing(1.0);
+      this.sfx.playBoing(isSpring ? 1.25 : 1.0);
       this._tmpV.set(this.pos.x, this.pos.y + 0.08, this.pos.z);
       this.emitParticles(this._tmpV, 6, 'dust');
     }
 
-    // Integrate horizontal motion
+    // Integrate horizontal motion with sub-stepping to prevent high-speed tunneling
     const prevX = this.pos.x;
     const prevZ = this.pos.z;
-    this.pos.x += this.vel.x * dt;
-    this.pos.z += this.vel.z * dt;
-
-    // Loft front collision when below deck edge
+    const moveDist = Math.hypot(this.vel.x, this.vel.z) * dt;
+    const subSteps = Math.min(4, Math.max(1, Math.ceil(moveDist / Math.max(0.25, this.radius * 0.45))));
+    const subDt = dt / subSteps;
     const lr = this.layout.loft.rect;
-    const onAnyRamp = sampleGround(this.pos.x, this.pos.z, this.layout).onRamp;
-    const prevSample = sampleGround(prevX, prevZ, this.layout);
-    const belowDeck = this.pos.y < this.layout.loft.height - 0.65;
-    if (belowDeck && !onAnyRamp && !prevSample.onRamp) {
-      const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, lr);
-      if (res.hit) {
-        this.pos.x = res.x;
-        this.pos.z = res.z;
-        const vn = this.vel.x * res.nx + this.vel.z * res.nz;
-        if (vn < 0) {
-          this.vel.x -= 1.35 * vn * res.nx;
-          this.vel.z -= 1.35 * vn * res.nz;
-        }
-      }
-    }
+    this.fortWarnCooldown = Math.max(0, this.fortWarnCooldown - dt);
 
-    // Solid room props (Book Stack & Toy Chest become rollable at Tier 4 MEGA!)
-    for (const s of this.layout.solids) {
-      if (s.kind === 'books' && this.bookStackRolled) continue;
-      if (s.kind === 'toybox' && this.toyboxRolled) continue;
-      if (this.pos.y > s.maxY + 0.35) continue;
-      const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, s);
-      if (res.hit) {
-        if (this.tier >= 4 && s.kind === 'books' && !this.bookStackRolled) {
-          this.rollUpLandmark('books');
-          continue;
-        }
-        if (this.tier >= 4 && s.kind === 'toybox' && !this.toyboxRolled) {
-          this.rollUpLandmark('toybox');
-          continue;
-        }
-        this.pos.x = res.x;
-        this.pos.z = res.z;
-        if (s.bouncy) {
-          const bp = s.bouncePower ?? 12.6;
-          this.vel.x = res.nx * bp;
-          this.vel.z = res.nz * bp;
-          this.squashVel = 8.4;
-          this.trauma = Math.min(1, this.trauma + 0.28);
-          if (this.bumpCooldown <= 0) {
-            this.sfx.playBoing(1.22);
-            this.bumpCooldown = 0.22;
-          }
-          this._tmpV.set(res.x, this.pos.y + this.radius * 0.5, res.z);
-          this.emitParticles(this._tmpV, 8, 'spark', COLORS.ERASER_PINK);
-        } else {
+    for (let step = 0; step < subSteps; step++) {
+      const sPrevX = this.pos.x;
+      const sPrevZ = this.pos.z;
+      this.pos.x += this.vel.x * subDt;
+      this.pos.z += this.vel.z * subDt;
+
+      // Loft front collision when below deck edge
+      const onAnyRamp = sampleGround(this.pos.x, this.pos.z, this.layout).onRamp;
+      const prevSample = sampleGround(sPrevX, sPrevZ, this.layout);
+      const belowDeck = this.pos.y < this.layout.loft.height - 0.65;
+      if (belowDeck && !onAnyRamp && !prevSample.onRamp) {
+        const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, lr);
+        if (res.hit) {
+          this.pos.x = res.x;
+          this.pos.z = res.z;
           const vn = this.vel.x * res.nx + this.vel.z * res.nz;
           if (vn < 0) {
-            this.vel.x -= 1.45 * vn * res.nx;
-            this.vel.z -= 1.45 * vn * res.nz;
+            this.vel.x -= 1.35 * vn * res.nx;
+            this.vel.z -= 1.35 * vn * res.nz;
           }
         }
       }
-    }
 
-    // Cardboard Fort Pillars & Smashable Gate (Tier 2+ OR high-speed Dash burst!)
-    for (const pillar of this.layout.fort.pillarBoxes) {
-      if (this.pos.y > pillar.maxY) continue;
-      const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, pillar);
-      if (res.hit) {
-        this.pos.x = res.x;
-        this.pos.z = res.z;
-        const vn = this.vel.x * res.nx + this.vel.z * res.nz;
-        if (vn < 0) {
-          this.vel.x -= 1.4 * vn * res.nx;
-          this.vel.z -= 1.4 * vn * res.nz;
-        }
-      }
-    }
-    this.fortWarnCooldown = Math.max(0, this.fortWarnCooldown - dt);
-    if (!this.fortSmashed && this.pos.y < this.layout.fort.gateBox.maxY) {
-      const gateRes = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, this.layout.fort.gateBox);
-      if (gateRes.hit) {
-        if (canSmashFort(this.tier) || this.dashBurstTimer > 0) {
-          this.smashCardboardFort();
-        } else {
-          this.pos.x = gateRes.x;
-          this.pos.z = gateRes.z;
-          this.vel.x = gateRes.nx * 7.8;
-          this.vel.z = gateRes.nz * 7.8;
-          this.squashVel = 7.2;
-          if (this.fortWarnCooldown <= 0) {
-            this.sfx.playSqueak();
-            this.callbacks.onToast('HOLD SHIFT TO DASH OR REACH TIER 2 TO SMASH!', 2100);
-            this.fortWarnCooldown = 1.4;
+      // Solid room props (Book Stack & Toy Chest become rollable at Tier 4 MEGA!)
+      for (const s of this.layout.solids) {
+        if (s.kind === 'books' && this.bookStackRolled) continue;
+        if (s.kind === 'toybox' && this.toyboxRolled) continue;
+        if (this.pos.y > s.maxY + 0.35) continue;
+        const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, s);
+        if (res.hit) {
+          if (this.tier >= 4 && s.kind === 'books' && !this.bookStackRolled) {
+            this.rollUpLandmark('books');
+            continue;
+          }
+          if (this.tier >= 4 && s.kind === 'toybox' && !this.toyboxRolled) {
+            this.rollUpLandmark('toybox');
+            continue;
+          }
+          this.pos.x = res.x;
+          this.pos.z = res.z;
+          if (s.bouncy) {
+            const bp = s.bouncePower ?? 12.6;
+            this.vel.x = res.nx * bp;
+            this.vel.z = res.nz * bp;
+            this.squashVel = 8.4;
+            this.trauma = Math.min(1, this.trauma + 0.28);
+            if (this.bumpCooldown <= 0) {
+              this.sfx.playBoing(1.22);
+              this.bumpCooldown = 0.22;
+            }
+            this._tmpV.set(res.x, this.pos.y + this.radius * 0.5, res.z);
+            this.emitParticles(this._tmpV, 8, 'spark', COLORS.ERASER_PINK);
+          } else {
+            const vn = this.vel.x * res.nx + this.vel.z * res.nz;
+            if (vn < 0) {
+              this.vel.x -= 1.45 * vn * res.nx;
+              this.vel.z -= 1.45 * vn * res.nz;
+            }
           }
         }
       }
-    }
 
-    // Room wall bounds
-    const limX = this.layout.halfX - this.radius;
-    const limZ = this.layout.halfZ - this.radius;
-    if (Math.abs(this.pos.x) > limX) {
-      this.pos.x = Math.sign(this.pos.x) * limX;
-      this.vel.x *= -0.45;
-    }
-    if (Math.abs(this.pos.z) > limZ) {
-      this.pos.z = Math.sign(this.pos.z) * limZ;
-      this.vel.z *= -0.45;
+      // Cardboard Fort Pillars & Smashable Gate (Tier 2+ OR high-speed Dash burst!)
+      for (const pillar of this.layout.fort.pillarBoxes) {
+        if (this.pos.y > pillar.maxY) continue;
+        const res = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, pillar);
+        if (res.hit) {
+          this.pos.x = res.x;
+          this.pos.z = res.z;
+          const vn = this.vel.x * res.nx + this.vel.z * res.nz;
+          if (vn < 0) {
+            this.vel.x -= 1.4 * vn * res.nx;
+            this.vel.z -= 1.4 * vn * res.nz;
+          }
+        }
+      }
+      if (!this.fortSmashed && this.pos.y < this.layout.fort.gateBox.maxY) {
+        const gateRes = resolveCircleVsRect(this.pos.x, this.pos.z, this.radius, this.layout.fort.gateBox);
+        if (gateRes.hit) {
+          if (canSmashFort(this.tier) || this.dashBurstTimer > 0) {
+            this.smashCardboardFort();
+          } else {
+            this.pos.x = gateRes.x;
+            this.pos.z = gateRes.z;
+            this.vel.x = gateRes.nx * 7.8;
+            this.vel.z = gateRes.nz * 7.8;
+            this.squashVel = 7.2;
+            if (this.fortWarnCooldown <= 0) {
+              this.sfx.playSqueak();
+              this.callbacks.onToast('HOLD SHIFT TO DASH OR REACH TIER 2 TO SMASH!', 2100);
+              this.fortWarnCooldown = 1.4;
+            }
+          }
+        }
+      }
+
+      // Room wall bounds
+      const limX = this.layout.halfX - this.radius;
+      const limZ = this.layout.halfZ - this.radius;
+      if (Math.abs(this.pos.x) > limX) {
+        this.pos.x = Math.sign(this.pos.x) * limX;
+        this.vel.x *= -0.45;
+      }
+      if (Math.abs(this.pos.z) > limZ) {
+        this.pos.z = Math.sign(this.pos.z) * limZ;
+        this.vel.z *= -0.45;
+      }
     }
 
     // Ground height & vertical physics
@@ -2238,7 +3438,6 @@ export class ToyboxEngine {
           if (this.tier >= 3 || this.feverTimer > 0) {
             tc.rolled = true;
             this.trainCarsRolled += 1;
-            this.builtArena.trainCars.length;
             this.recordDiscovery('landmark_train');
             this.advanceMission('roll_train', 1, true);
             this.parentStickArbitrary(tc.group, 0.14);
@@ -2256,24 +3455,27 @@ export class ToyboxEngine {
           } else if (this.bumpCooldown <= 0) {
             const nx = (this.pos.x - tc.group.position.x) / (d || 1);
             const nz = (this.pos.z - tc.group.position.z) / (d || 1);
-            this.vel.x = nx * 8.6;
-            this.vel.z = nz * 8.6;
-            this.squashVel = 7.4;
-            this.bumpCooldown = 0.35;
-            this.sfx.playBoing(0.85);
+            this.vel.x = nx * 10.5;
+            this.vel.z = nz * 10.5;
+            this.squashVel = 8.4;
+            this.bumpCooldown = 0.55;
+            this.trauma = 0.36;
+            this.sfx.playBumpLoseToy();
             this.spawnPopup('TOOT!', '#FF6B6B', tc.group.position.x, 1.1, tc.group.position.z);
+            this.knockLooseStuckToys(Math.min(3, this.stuckRecords.length));
           }
         }
       }
     }
 
-    // Bouncy bumpers (rollable at Tier 4 MEGA!)
+    // Bouncy bumpers (roaming bumpers knock loose toys at high speed; rollable at Tier 4 MEGA!)
     for (const b of this.bumpers) {
       if (b.collected) continue;
-      if (this.preset.bumperActive) {
+      if (b.roaming) {
         b.pos.addScaledVector(b.vel, dt);
-        if (Math.abs(b.pos.x) > this.layout.halfX - 1.8) b.vel.x *= -1;
-        if (Math.abs(b.pos.z) > this.layout.halfZ - 1.8) b.vel.z *= -1;
+        if (Math.abs(b.pos.x) > this.layout.halfX - 2.0) b.vel.x *= -1;
+        if (Math.abs(b.pos.z) > this.layout.halfZ - 2.0) b.vel.z *= -1;
+        if (b.pos.z < this.layout.loft.rect.maxZ + 1.5 && b.pos.z > this.layout.loft.rect.maxZ - 1.5) b.vel.z *= -1;
         b.pos.y = sampleGround(b.pos.x, b.pos.z, this.layout).height;
         b.mesh.position.copy(b.pos);
         b.shadowMesh.position.set(b.pos.x, b.pos.y + 0.068, b.pos.z);
@@ -2284,8 +3486,8 @@ export class ToyboxEngine {
       }
       const dist = Math.hypot(this.pos.x - b.pos.x, this.pos.z - b.pos.z);
       const minD = this.radius + b.radius;
-      if (dist < minD && Math.abs(this.pos.y - b.pos.y) < 1.3) {
-        if (this.tier >= 4) {
+      if (dist < minD && Math.abs(this.pos.y - b.pos.y) < 1.35) {
+        if (this.tier >= 4 || this.activeForm === 'iron_marble') {
           b.collected = true;
           b.shadowMesh.visible = false;
           this.parentStickArbitrary(b.mesh, 0.12);
@@ -2299,14 +3501,19 @@ export class ToyboxEngine {
         const nz = (this.pos.z - b.pos.z) / (dist || 1);
         this.pos.x = b.pos.x + nx * minD;
         this.pos.z = b.pos.z + nz * minD;
-        this.vel.x = nx * 12.6;
-        this.vel.z = nz * 12.6;
+        this.vel.x = nx * (b.roaming ? 14.2 : 12.6);
+        this.vel.z = nz * (b.roaming ? 14.2 : 12.6);
         b.pulse = 1;
         this.squashVel = 8.8;
-        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.trauma = Math.min(1, this.trauma + 0.38);
         if (this.bumpCooldown <= 0) {
-          this.sfx.playBoing(0.95);
-          this.bumpCooldown = 0.24;
+          this.bumpCooldown = b.roaming ? 0.52 : 0.28;
+          if (b.roaming && this.stuckRecords.length > 0 && Math.hypot(b.vel.x, b.vel.z) >= 2.8) {
+            this.sfx.playBumpLoseToy();
+            this.knockLooseStuckToys(Math.min(2, this.stuckRecords.length));
+          } else {
+            this.sfx.playBoing(0.95);
+          }
         }
         this._tmpV.set(b.pos.x + nx * b.radius, b.pos.y + 0.7, b.pos.z + nz * b.radius);
         this.emitParticles(this._tmpV, 8, 'spark', COLORS.YELLOW);
@@ -2332,16 +3539,32 @@ export class ToyboxEngine {
       }
     }
 
-    // Hint beacon
+    // Hint beacon + 3D directional arrow orbiting around the player ball
     if (this.hintTarget && !this.hintTarget.collected) {
       this.hintTimer -= dt;
       this.hintBeacon.position.set(this.hintTarget.pos.x, this.hintTarget.baseY + 0.2, this.hintTarget.pos.z);
       this.beaconArrow.position.y = 1.9 + Math.sin(this.elapsedReal * 6) * 0.35;
       this.beaconRing.scale.setScalar(1 + Math.sin(this.elapsedReal * 5) * 0.14);
+
+      const hdx = this.hintTarget.pos.x - this.pos.x;
+      const hdz = this.hintTarget.pos.z - this.pos.z;
+      const hAngle = Math.atan2(hdx, hdz);
+      const orbitR = this.radius + 1.05;
+      this.playerHintArrow.visible = true;
+      this.playerHintArrow.position.set(
+        this.pos.x + Math.sin(hAngle) * orbitR,
+        this.pos.y + this.radius + 0.85 + Math.sin(this.elapsedReal * 7) * 0.12,
+        this.pos.z + Math.cos(hAngle) * orbitR
+      );
+      this.playerHintArrow.rotation.y = hAngle;
+
       if (this.hintTimer <= 0) {
         this.hintTarget = null;
         this.hintBeacon.visible = false;
+        this.playerHintArrow.visible = false;
       }
+    } else {
+      this.playerHintArrow.visible = false;
     }
 
     // Spinning Top Event
@@ -2463,10 +3686,42 @@ export class ToyboxEngine {
   private updatePatrols(dt: number): void {
     for (const p of this.patrols) {
       if (p.collected) continue;
+
+      // Active Roomba Threat: genuinely chase nearest loose Tier 1 toy and steal it into its bin!
+      if (p.kind === 'roomba') {
+        p.stealCooldown -= dt;
+        let chaseToy: ToyEntity | null = null;
+        let bestD = 26;
+        for (const toy of this.toys) {
+          if (toy.collected || toy.tier > 1 || toy.type === 'magnet_pickup' || toy.isBonus) continue;
+          const d = Math.hypot(toy.pos.x - p.pos.x, toy.pos.z - p.pos.z);
+          if (d < bestD) {
+            bestD = d;
+            chaseToy = toy;
+          }
+        }
+        if (chaseToy) {
+          const tx = (chaseToy.pos.x - p.pos.x) / Math.max(0.1, bestD);
+          const tz = (chaseToy.pos.z - p.pos.z) / Math.max(0.1, bestD);
+          p.vel.x = THREE.MathUtils.lerp(p.vel.x, tx * p.baseSpeed, Math.min(1, dt * 3.0));
+          p.vel.z = THREE.MathUtils.lerp(p.vel.z, tz * p.baseSpeed, Math.min(1, dt * 3.0));
+          if (p.stealCooldown <= 0 && bestD < 1.35) {
+            chaseToy.collected = true;
+            chaseToy.mesh.visible = false;
+            chaseToy.shadowMesh.visible = false;
+            if (chaseToy.auraRing) chaseToy.auraRing.visible = false;
+            p.stolenToys.push(chaseToy);
+            p.stealCooldown = 2.4;
+            this.emitParticles(p.pos, 6, 'dust', 0xa5f3fc);
+            this.spawnPopup('STOLEN!', '#94A3B8', p.pos.x, p.pos.y + 1.1, p.pos.z, 0.9);
+          }
+        }
+      }
+
       p.pos.addScaledVector(p.vel, dt);
-      if (Math.abs(p.pos.x) > this.layout.halfX - 2.0) p.vel.x *= -1;
-      if (Math.abs(p.pos.z) > this.layout.halfZ - 2.0) p.vel.z *= -1;
-      if (p.pos.z < this.layout.loft.rect.maxZ + 1.6) p.vel.z = Math.abs(p.vel.z);
+      if (Math.abs(p.pos.x) > this.layout.halfX - 2.2) p.vel.x *= -1;
+      if (Math.abs(p.pos.z) > this.layout.halfZ - 2.2) p.vel.z *= -1;
+      if (p.pos.z < this.layout.loft.rect.maxZ + 1.8) p.vel.z = Math.abs(p.vel.z);
       p.pos.y = sampleGround(p.pos.x, p.pos.z, this.layout).height;
       p.mesh.position.copy(p.pos);
       p.mesh.rotation.y = Math.atan2(p.vel.x, p.vel.z);
@@ -2474,35 +3729,34 @@ export class ToyboxEngine {
       const key = p.mesh.getObjectByName('wind_key');
       if (key) key.rotation.z += dt * 7;
 
-      // Roomba Sweeper gently vacuums loose small toys on Hard & Impossible!
-      if (p.kind === 'roomba') {
-        p.stealCooldown -= dt;
-        if (p.stealCooldown <= 0) {
-          for (const toy of this.toys) {
-            if (toy.collected || toy.tier > 1 || toy.type === 'magnet_pickup' || toy.isBonus) continue;
-            if (Math.hypot(toy.pos.x - p.pos.x, toy.pos.z - p.pos.z) < 1.25) {
-              // Relocate absorbed toy to a fresh zone so the player can always reach target %!
-              const sp = pickZoneSpawn('loft', this.layout);
-              toy.pos.set(sp.x, sp.y, sp.z);
-              toy.baseY = sp.y;
-              toy.mesh.position.set(sp.x, sp.y, sp.z);
-              toy.shadowMesh.position.set(sp.x, sp.y + 0.068, sp.z);
-              p.stealCooldown = 2.6;
-              this.emitParticles(p.pos, 4, 'dust', 0xa5f3fc);
-              break;
-            }
-          }
-        }
-      }
-
       // Collision with player ball
       const dist = Math.hypot(this.pos.x - p.pos.x, this.pos.z - p.pos.z);
-      if (dist < this.radius + p.hitRadius && Math.abs(this.pos.y - p.pos.y) < 1.3) {
+      if (dist < this.radius + p.hitRadius && Math.abs(this.pos.y - p.pos.y) < 1.35) {
         if (this.canPickupRadius(p.reqRadius)) {
           p.collected = true;
           p.shadowMesh.visible = false;
           this.recordDiscovery(p.kind);
           if (p.kind === 'wind_up_robot' || p.kind === 'rc_car') this.advanceMission('catch_rc', 1, true);
+          // Reclaim all toys stolen by this Roomba in an exciting burst!
+          if (p.stolenToys.length > 0) {
+            const count = p.stolenToys.length;
+            p.stolenToys.forEach((st, idx) => {
+              const ang = (idx / count) * Math.PI * 2;
+              const rx = THREE.MathUtils.clamp(p.pos.x + Math.cos(ang) * 2.6, -this.layout.halfX + 2.2, this.layout.halfX - 2.2);
+              const rz = THREE.MathUtils.clamp(p.pos.z + Math.sin(ang) * 2.6, -this.layout.halfZ + 2.2, this.layout.halfZ - 2.2);
+              const ry = sampleGround(rx, rz, this.layout).height;
+              st.collected = false;
+              st.pos.set(rx, ry, rz);
+              st.baseY = ry;
+              st.mesh.visible = true;
+              st.mesh.position.set(rx, ry, rz);
+              st.shadowMesh.visible = true;
+              st.shadowMesh.position.set(rx, ry + 0.068, rz);
+              if (st.auraRing) st.auraRing.visible = true;
+            });
+            p.stolenToys.length = 0;
+            this.callbacks.onToast(`ROOMBA CRACKED! ${count} STOLEN TOYS RELEASED!`, 2400);
+          }
           this.parentStickArbitrary(p.mesh, p.growth);
           this.sfx.playMegaThump();
           this.hitstopTimer = 0.038;
@@ -2517,39 +3771,45 @@ export class ToyboxEngine {
             1.28
           );
         } else if (this.bumpCooldown <= 0) {
-          // Larger patrol knocks loose 1-2 stuck toys!
+          // Larger patrol knocks loose 2–4 stuck toys & slightly shrinks radius!
           const nx = (this.pos.x - p.pos.x) / (dist || 1);
           const nz = (this.pos.z - p.pos.z) / (dist || 1);
-          this.vel.x = nx * 9.5;
-          this.vel.z = nz * 9.5;
+          this.vel.x = nx * 11.2;
+          this.vel.z = nz * 11.2;
           this.bumpCooldown = 0.65;
-          this.squashVel = 8.0;
-          this.trauma = 0.38;
+          this.squashVel = 8.4;
+          this.trauma = 0.42;
           this.sfx.playBumpLoseToy();
-          this.knockLooseStuckToys(Math.min(2, this.stuckRecords.length));
+          this.knockLooseStuckToys(Math.min(4, Math.max(2, Math.min(3, this.stuckRecords.length))));
         }
       }
     }
   }
 
   private knockLooseStuckToys(count: number): void {
+    const startFloor = this.mode === 'tinygiant' ? TINY_START_RADIUS : START_RADIUS;
     for (let i = 0; i < count; i++) {
       const rec = this.stuckRecords.pop();
       if (!rec) break;
       this.stuckToysPivot.remove(rec.mesh);
       const ang = Math.random() * Math.PI * 2;
-      const nx = THREE.MathUtils.clamp(this.pos.x + Math.cos(ang) * 2.4, -this.layout.halfX + 2, this.layout.halfX - 2);
-      const nz = THREE.MathUtils.clamp(this.pos.z + Math.sin(ang) * 2.4, -this.layout.halfZ + 2, this.layout.halfZ - 2);
+      const nx = THREE.MathUtils.clamp(this.pos.x + Math.cos(ang) * 2.8, -this.layout.halfX + 2.2, this.layout.halfX - 2.2);
+      const nz = THREE.MathUtils.clamp(this.pos.z + Math.sin(ang) * 2.8, -this.layout.halfZ + 2.2, this.layout.halfZ - 2.2);
       const ny = sampleGround(nx, nz, this.layout).height;
       rec.toy.collected = false;
       rec.toy.pos.set(nx, ny, nz);
       rec.toy.baseY = ny;
+      rec.mesh.visible = true;
       rec.mesh.position.set(nx, ny, nz);
       rec.mesh.scale.setScalar(1);
       this.toysGroup.add(rec.mesh);
       rec.toy.shadowMesh.visible = true;
       rec.toy.shadowMesh.position.set(nx, ny + 0.068, nz);
+      if (rec.toy.auraRing) rec.toy.auraRing.visible = true;
       if (!rec.toy.isBonus) this.collectedGoal = Math.max(0, this.collectedGoal - 1);
+      // Knock-loose penalty slightly reduces ball radius until player re-collects the toy!
+      this.targetRadius = Math.max(startFloor, this.targetRadius - rec.toy.growth * 0.72);
+      this.radius = Math.max(startFloor, this.radius - rec.toy.growth * 0.45);
       this.spawnPopup('OUCH!', '#FF6B6B', nx, ny + 1.0, nz, 1.0);
     }
   }
@@ -2596,8 +3856,16 @@ export class ToyboxEngine {
   }
 
   private checkToyCollections(dt: number): void {
-    const magnetRange = this.magnetTimer > 0 ? 7.8 + this.radius * 1.4 : 0;
-    for (const toy of this.toys) {
+    const magnetRange = this.magnetTimer > 0 ? 9.0 + this.radius * 1.5 : 0;
+    const queryR = Math.max(this.radius + 3.0, magnetRange + 1.2);
+    this.toySpatialGrid.clear();
+    for (let i = 0; i < this.toys.length; i++) {
+      const t = this.toys[i];
+      if (!t.collected) this.toySpatialGrid.insert(t);
+    }
+    const candidates = this.toySpatialGrid.queryRadius(this.pos.x, this.pos.z, queryR, this.spatialScratch);
+    for (let i = 0; i < candidates.length; i++) {
+      const toy = candidates[i];
       if (toy.collected) continue;
       const dist = Math.hypot(this.pos.x - toy.pos.x, this.pos.z - toy.pos.z);
 
@@ -2675,7 +3943,8 @@ export class ToyboxEngine {
     toy.collected = true;
     this.totalRolled += 1;
     if (!toy.isBonus) this.collectedGoal++;
-    this.targetRadius = Math.min(this.maxAllowedRadius(), this.targetRadius + toy.growth);
+    const feverGrowthMult = this.feverTimer > 0 ? 1.3 : 1.0;
+    this.targetRadius = Math.min(this.maxAllowedRadius(), this.targetRadius + toy.growth * feverGrowthMult);
 
     // Record sticker discovery + rare golden variant
     this.recordDiscovery(toy.type, toy.isGolden);
@@ -2684,16 +3953,58 @@ export class ToyboxEngine {
     if (toy.auraRing) toy.auraRing.visible = false;
 
     this.toysGroup.remove(toy.mesh);
+    // Keep stuck-mesh count capped at 24 for silky 60 FPS on giant 110×110 maps
+    if (this.stuckRecords.length >= 24) {
+      const oldest = this.stuckRecords.shift();
+      if (oldest) this.stuckToysPivot.remove(oldest.mesh);
+    }
     this._tmpV.subVectors(toy.pos, this.pos).normalize();
     this._tmpV.y = Math.max(-0.5, this._tmpV.y + 0.16);
     this._tmpV.normalize();
     this._invQ.copy(this.ballRollPivot.quaternion).invert();
     this._tmpV.applyQuaternion(this._invQ);
     toy.mesh.position.copy(this._tmpV.multiplyScalar(0.92));
-    toy.mesh.scale.setScalar(Math.min(0.62, 0.46 / this.radius));
+    toy.mesh.scale.setScalar(Math.min(0.46, 0.38 / Math.max(0.5, this.radius)));
     this.stuckToysPivot.add(toy.mesh);
-    if (this.stuckRecords.length < 40) {
-      this.stuckRecords.push({ mesh: toy.mesh, toy });
+    this.stuckRecords.push({ mesh: toy.mesh, toy });
+
+    // Broadcast pickup in online rooms
+    if (this.mp.active) this.mp.sendPickup(toy.id);
+    if (this.mode === 'brawl') this.brawlP1Score += toy.isGolden ? 3 : 1;
+    if (this.save.hapticsEnabled !== false) this.bridge.haptic(toy.tier >= 3 ? 35 : 14);
+
+    // Special AI ecosystem rewards
+    if (toy.aiKind === 'flee_frog' || toy.aiKind === 'flee_mouse' || toy.aiKind === 'flee_bug') {
+      this.advanceMission('catch_fleeing', 1);
+      this.spawnPopup('2× CATCH!', '#56C76C', toy.pos.x, toy.baseY + 1.0, toy.pos.z, 1.3);
+    } else if (toy.aiKind === 'splitter') {
+      this.splitToy(toy.pos.x, toy.baseY, toy.pos.z);
+    } else if (toy.aiKind === 'aerial_heli' || toy.aiKind === 'aerial_plane') {
+      this.spawnPopup('AIR ROLL!', '#4DA8E0', toy.pos.x, toy.baseY + 1.1, toy.pos.z, 1.38);
+      this.save.coins += 8;
+      this.coinsEarnedThisRun += 8;
+    }
+
+    // Ball Form Evolution pickups (collect 3 matching orbs → 12s evolution!)
+    if (toy.type === 'form_turbo' || toy.type === 'form_spring' || toy.type === 'form_bubble' || toy.type === 'form_iron') {
+      const fMap: Record<string, Exclude<BallFormId, 'none'>> = {
+        form_turbo: 'turbo_car',
+        form_spring: 'spring_ball',
+        form_bubble: 'bubble_soap',
+        form_iron: 'iron_marble',
+      };
+      const targetForm = fMap[toy.type];
+      if (this.formChargeType === targetForm) {
+        this.formChargeCount++;
+      } else {
+        this.formChargeType = targetForm;
+        this.formChargeCount = 1;
+      }
+      if (this.formChargeCount >= 2) {
+        this.activateBallForm(targetForm);
+      } else {
+        this.spawnPopup(`${this.formChargeCount}/2 ${BALL_FORM_META[targetForm].short}`, BALL_FORM_META[targetForm].color, toy.pos.x, toy.baseY + 0.9, toy.pos.z, 1.15);
+      }
     }
 
     // Combo + Fever meter + musical pentatonic marimba!
@@ -2754,13 +4065,23 @@ export class ToyboxEngine {
     if (this.hintTarget === toy) {
       this.hintTarget = null;
       this.hintBeacon.visible = false;
+      this.playerHintArrow.visible = false;
     }
 
     this.pushHudSnapshot(true);
 
-    // Win checks per mode
-    if (this.mode === 'classic' || this.mode === 'timetrial' || this.mode === 'daily') {
-      if (this.totalGoal > 0 && this.collectedGoal / this.totalGoal >= this.preset.targetPct) {
+    // Win checks per mode (Impossible mandates Boss Toy takedown before victory unlocks!)
+    this.evaluateVictoryState();
+  }
+
+  private evaluateVictoryState(): void {
+    const goalTarget = this.activeCampaignLevel?.targetPct ?? this.preset.targetPct;
+    if (this.mode === 'classic' || this.mode === 'timetrial' || this.mode === 'daily' || this.mode === 'campaign') {
+      if (this.totalGoal > 0 && this.collectedGoal / this.totalGoal >= goalTarget) {
+        if (this.preset.bossRequired && this.bossActive && this.bossHp > 0) {
+          this.callbacks.onToast('TARGET HIT! DEFEAT THE BOSS TOY TO WIN!', 2200);
+          return;
+        }
         this.triggerVictory(false);
       }
     } else if (this.mode === 'tinygiant' && this.tier >= 3) {
@@ -2779,15 +4100,17 @@ export class ToyboxEngine {
             : 1;
     if (newTier <= this.tier) return;
     this.tier = newTier;
+    this.sfx.setMusicTier(newTier);
     this.hitstopTimer = 0.045;
     this.trauma = newTier === 4 ? 0.68 : 0.45;
     this.tierAuraTimer = 0.9;
     this._tmpV2.set(this.pos.x, this.pos.y + this.radius + 0.6, this.pos.z);
     this.emitParticles(this._tmpV2, newTier === 4 ? 65 : 38, 'confetti');
 
-    if (this.timeRemaining !== null && this.mode === 'timetrial') {
-      this.timeRemaining += 10;
-      this.spawnPopup('+10s!', '#6BCB77', this.pos.x, this.pos.y + this.radius + 1.5, this.pos.z, 1.45);
+    if (this.timeRemaining !== null && (this.mode === 'timetrial' || this.preset.id === 'hard' || this.preset.id === 'impossible')) {
+      const bonusSec = this.preset.tierUpBonusSec || 12;
+      this.timeRemaining += bonusSec;
+      this.spawnPopup(`+${bonusSec}s!`, '#6BCB77', this.pos.x, this.pos.y + this.radius + 1.5, this.pos.z, 1.45);
     }
 
     if (newTier === 4) {
@@ -2797,7 +4120,7 @@ export class ToyboxEngine {
       this.spawnPopup('MEGA TIER!!', '#FFD129', this.pos.x, this.pos.y + this.radius + 1.2, this.pos.z, 1.6);
     } else if (newTier === 3) {
       this.sfx.playTierUp();
-      this.callbacks.onToast('JUMBO TIER · ROLL UP THE TOY TRAIN & SWEEPER!', 2700);
+      this.callbacks.onToast('JUMBO TIER · SMASH THE STAGE BOSS ON THE LOFT!', 2700);
     } else {
       this.sfx.playTierUp();
       this.callbacks.onToast('TIER UP · MEDIUM TOYS & FORT SMASH!', 2400);
@@ -2927,7 +4250,8 @@ export class ToyboxEngine {
       const t = 1 - this.swoopTimer / 0.85;
       const ease = 1 - Math.pow(1 - t, 3);
       this.camera.position.lerpVectors(this.swoopStartPos, this._tmpV.set(clamped.x, clamped.y, clamped.z), ease);
-      this._tmpV2.lerpVectors(this.swoopStartTarget, new THREE.Vector3(targetX, targetY, targetZ), ease);
+      this._projV.set(targetX, targetY, targetZ);
+      this._tmpV2.lerpVectors(this.swoopStartTarget, this._projV, ease);
       this.camera.lookAt(this._tmpV2);
       return;
     }
@@ -2936,35 +4260,560 @@ export class ToyboxEngine {
     this._tmpV.set(clamped.x, clamped.y, clamped.z);
     this.camera.position.lerp(this._tmpV, k);
 
-    const shake = this.trauma * this.trauma;
+    // Smart Camera Framing: FOV punch on Dash/Fever, micro roll-tilt on tight turns, Boss look nudge
+    const desiredFov = this.dashBurstTimer > 0 ? 63 : this.feverTimer > 0 ? 59 : 54;
+    if (Math.abs(this.camera.fov - desiredFov) > 0.1) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, Math.min(1, dt * 7));
+      this.camera.updateProjectionMatrix();
+    }
+
+    const shakeScale = this.save.reducedShake ? 0.25 : 1.0;
+    const shake = this.trauma * this.trauma * shakeScale;
     if (shake > 0.001) {
       this.camera.position.x += (Math.random() * 2 - 1) * shake * 0.48;
       this.camera.position.y += (Math.random() * 2 - 1) * shake * 0.36;
     }
 
     this.camera.lookAt(targetX, targetY, targetZ);
+    if (pitch < 1.05) {
+      const turnTilt = THREE.MathUtils.clamp((this.vel.x * Math.cos(yaw) - this.vel.z * Math.sin(yaw)) * -0.004, -0.04, 0.04);
+      this.camRollTilt = THREE.MathUtils.lerp(this.camRollTilt, turnTilt, Math.min(1, dt * 6));
+      this.camera.rotateZ(this.camRollTilt);
+    } else {
+      this.camRollTilt = THREE.MathUtils.lerp(this.camRollTilt, 0, Math.min(1, dt * 8));
+    }
+  }
+
+  /* =========================================================
+     v4–v6 SUBSYSTEM HELPERS
+     ========================================================= */
+  private applyTimeOfDayImmediate(tod: TimeOfDayId): void {
+    const m = TIME_OF_DAY_META[tod];
+    this.scene.background = new THREE.Color(m.bgHex);
+    const fogScale = Math.min(1.0, 42 / Math.max(42, this.layout.arenaSize));
+    this.scene.fog = new THREE.FogExp2(m.fogHex, m.fogDensity * fogScale);
+    this.sunLight.color.setHex(m.sunColor);
+    this.sunLight.intensity = m.sunIntensity;
+    this.hemiLight.color.setHex(m.hemiSky);
+    this.hemiLight.groundColor.setHex(m.hemiGround);
+    this.hemiLight.intensity = m.hemiIntensity;
+    this.renderer.toneMappingExposure = m.exposure;
+    if (this.builtArena) {
+      this.builtArena.lampLight.intensity = m.lampIntensity;
+      this.builtArena.rainGroup.visible = tod === 'rainy';
+      this.builtArena.puddleMeshes.forEach((p) => {
+        p.visible = tod === 'rainy';
+      });
+      this.builtArena.windowSkyMat.map = tod === 'starlight' ? this.textures.nightSkyMap : this.textures.windowSkyMap;
+      this.builtArena.windowSkyMat.needsUpdate = true;
+    }
+    this.sfx.setRainAmbience(tod === 'rainy');
+  }
+
+  private updateTimeOfDay(dt: number): void {
+    if (this.save.timeOfDayPref === 'auto' || this.mode === 'endless') {
+      this.autoCycleTimer += dt;
+      if (this.autoCycleTimer > 42) {
+        this.autoCycleTimer = 0;
+        const order: TimeOfDayId[] = ['morning', 'golden', 'rainy', 'starlight'];
+        const next = order[(order.indexOf(this.currentTimeOfDay) + 1) % order.length];
+        this.currentTimeOfDay = next;
+        this.applyTimeOfDayImmediate(next);
+        this.pushHudSnapshot(true);
+      }
+    }
+    if (this.builtArena?.rainGroup.visible) {
+      for (const drop of this.builtArena.rainGroup.children) {
+        drop.position.y -= dt * 9.5;
+        if (drop.position.y < 1.35) drop.position.y = this.layout.wallHeight - 0.1;
+      }
+    }
+    if (this.builtArena?.snowPoints) {
+      const posAttr = this.builtArena.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        let ny = posAttr.getY(i) - dt * 1.3;
+        if (ny < 0.2) ny = 8.8;
+        posAttr.setY(i, ny);
+      }
+      posAttr.needsUpdate = true;
+    }
+  }
+
+  private spawnBossToy(stageId: StageId): void {
+    while (this.bossGroup.children.length) this.bossGroup.remove(this.bossGroup.children[0]);
+    const stMeta = STAGES.find((s) => s.id === stageId) ?? STAGES[0];
+    const built = buildBossToyMesh(stageId, this.mats, this.toyGeos);
+    built.group.position.set(this.layout.bossSpawn.x, this.layout.bossSpawn.y, this.layout.bossSpawn.z);
+    this.bossGroup.add(built.group);
+    this.bossHpParts = built.hpParts;
+    this.bossAuraRing = built.auraRing;
+    this.bossMaxHp = stMeta.bossHp;
+    this.bossHp = stMeta.bossHp;
+    this.bossName = stMeta.bossName;
+    this.bossActive = true;
+    this.bossHitCooldown = 0;
+    this.bossShake = 0;
+  }
+
+  private updateBossVisualHp(): void {
+    this.bossHpParts.forEach((part, idx) => {
+      part.visible = idx < this.bossHp + 1;
+    });
+  }
+
+  private updateBossToy(dt: number): void {
+    if (!this.bossActive || this.bossHp <= 0) return;
+    this.bossHitCooldown = Math.max(0, this.bossHitCooldown - dt);
+    this.bossShake = Math.max(0, this.bossShake - dt * 3.5);
+    if (this.bossGroup.children[0]) {
+      const bg = this.bossGroup.children[0];
+      bg.rotation.y += dt * 0.45;
+      bg.position.x = this.layout.bossSpawn.x + Math.sin(this.elapsedReal * 35) * this.bossShake * 0.35;
+      const key = bg.getObjectByName('wind_key');
+      if (key) key.rotation.z += dt * 5;
+    }
+    if (this.bossAuraRing) {
+      this.bossAuraRing.scale.setScalar(1 + Math.sin(this.elapsedReal * 4) * 0.08);
+    }
+
+    const dist = Math.hypot(this.pos.x - this.layout.bossSpawn.x, this.pos.z - this.layout.bossSpawn.z);
+    if (dist < this.radius + 2.05 && Math.abs(this.pos.y - this.layout.bossSpawn.y) < 2.2 && this.bossHitCooldown <= 0) {
+      const canHit = this.tier >= 3 || this.activeForm === 'iron_marble' || this.dashBurstTimer > 0;
+      if (canHit && (this.dashBurstTimer > 0 || Math.hypot(this.vel.x, this.vel.z) > 6.5 || this.tier >= 4)) {
+        this.bossHp = Math.max(0, this.bossHp - 1);
+        this.bossHitCooldown = 0.9;
+        this.bossShake = 1.0;
+        this.hitstopTimer = 0.065;
+        this.trauma = 0.72;
+        this.updateBossVisualHp();
+        this.mp.sendBossDamage(1);
+        const nx = (this.pos.x - this.layout.bossSpawn.x) / (dist || 1);
+        const nz = (this.pos.z - this.layout.bossSpawn.z) / (dist || 1);
+        this.vel.x = nx * 10.5;
+        this.vel.z = nz * 10.5;
+        this.sfx.playSmash();
+        this.emitParticles(new THREE.Vector3(this.layout.bossSpawn.x, this.layout.bossSpawn.y + 2.0, this.layout.bossSpawn.z), 26, 'spark', COLORS.GOLD);
+        this.spawnPopup(`BOSS HIT! ${this.bossHp}/${this.bossMaxHp}`, '#FF6B6B', this.layout.bossSpawn.x, this.layout.bossSpawn.y + 3.6, this.layout.bossSpawn.z, 1.45);
+        if (this.bossHp <= 0) {
+          this.defeatBossToy();
+        }
+        this.pushHudSnapshot(true);
+      } else {
+        const nx = (this.pos.x - this.layout.bossSpawn.x) / (dist || 1);
+        const nz = (this.pos.z - this.layout.bossSpawn.z) / (dist || 1);
+        this.vel.x = nx * 8.2;
+        this.vel.z = nz * 8.2;
+        this.bossHitCooldown = 0.6;
+        this.sfx.playBoing(0.8);
+        this.callbacks.onToast('REACH TIER 3 & DASH-SMASH THE BOSS TOY!', 1900);
+      }
+    }
+  }
+
+  private defeatBossToy(): void {
+    this.bossActive = false;
+    while (this.bossGroup.children.length) this.bossGroup.remove(this.bossGroup.children[0]);
+    this.recordDiscovery('boss_toy', true);
+    this.advanceMission('smash_boss', 1, true);
+    this.save.coins += 35;
+    this.coinsEarnedThisRun += 35;
+    this.sfx.playBossExplode();
+    this.trauma = 0.85;
+    const bx = this.layout.bossSpawn.x;
+    const by = this.layout.bossSpawn.y;
+    const bz = this.layout.bossSpawn.z;
+    this.emitParticles(new THREE.Vector3(bx, by + 2.0, bz), 80, 'confetti', COLORS.GOLD);
+    this.spawnPopup('BOSS SMASHED!! +35', '#FFD129', bx, by + 3.5, bz, 1.65);
+    this.callbacks.onToast(`${this.bossName.toUpperCase()} DEFEATED! GOLDEN SHOWER!`, 3000);
+    // Burst 26 gleaming bonus stars & golden toys!
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * Math.PI * 2;
+      const r = 1.6 + Math.random() * 4.2;
+      const tx = THREE.MathUtils.clamp(bx + Math.cos(a) * r, -this.layout.loft.rect.maxX + 1.4, this.layout.loft.rect.maxX - 1.4);
+      const tz = THREE.MathUtils.clamp(bz + Math.sin(a) * r, -this.layout.halfZ + 1.4, this.layout.loft.rect.maxZ - 0.8);
+      this.addToy('gold_star', 1, tx, by, tz, true, true);
+    }
+    this.persistSave();
+    this.evaluateVictoryState();
+  }
+
+  private splitToy(x: number, y: number, z: number): void {
+    this.sfx.playCapsulePop();
+    const drops = 4;
+    for (let i = 0; i < drops; i++) {
+      const a = (i / drops) * Math.PI * 2 + Math.random() * 0.4;
+      const nx = THREE.MathUtils.clamp(x + Math.cos(a) * 1.4, -this.layout.halfX + 1.5, this.layout.halfX - 1.5);
+      const nz = THREE.MathUtils.clamp(z + Math.sin(a) * 1.4, -this.layout.halfZ + 1.5, this.layout.halfZ - 1.5);
+      this.addToy(i % 2 === 0 ? 'gold_star' : 'alphabet_cube', 1, nx, sampleGround(nx, nz, this.layout).height, nz, true, i === 0);
+    }
+    this.spawnPopup('SPLIT! ×4', '#FF8FBD', x, y + 1.2, z, 1.3);
+  }
+
+  private activateBallForm(form: Exclude<BallFormId, 'none'>): void {
+    this.activeForm = form;
+    this.formTimer = BALL_FORM_META[form].duration;
+    this.formChargeCount = 0;
+    this.formChargeType = null;
+    this.sfx.playFormEvolve();
+    this.trauma = 0.45;
+    this.callbacks.onToast(`${BALL_FORM_META[form].name.toUpperCase()}! ${BALL_FORM_META[form].desc}`, 2600);
+    this.spawnPopup(`${BALL_FORM_META[form].short.toUpperCase()}!`, BALL_FORM_META[form].color, this.pos.x, this.pos.y + 1.8, this.pos.z, 1.45);
+    this.emitParticles(this.pos, 24, 'spark', BALL_FORM_META[form].hex);
+  }
+
+  private triggerDominoChain(hitToy: ToyEntity): void {
+    if (hitToy.dominoFallen) return;
+    const chain = this.toys.filter((t) => t.aiKind === 'domino' && t.dominoChainId === hitToy.dominoChainId);
+    chain.forEach((d) => {
+      if (!d.dominoFallen && d.dominoIndex !== undefined && hitToy.dominoIndex !== undefined && Math.abs(d.dominoIndex - hitToy.dominoIndex) <= 3) {
+        d.dominoFallen = true;
+        this.sfx.playDominoClack(0.85 + Math.abs(d.dominoIndex - hitToy.dominoIndex) * 0.1);
+      }
+    });
+  }
+
+  private updateAiAndDominoes(dt: number): void {
+    for (const toy of this.toys) {
+      if (toy.collected || !toy.aiKind) continue;
+
+      if (toy.aiKind === 'flee_frog' || toy.aiKind === 'flee_mouse' || toy.aiKind === 'flee_bug') {
+        const dx = toy.pos.x - this.pos.x;
+        const dz = toy.pos.z - this.pos.z;
+        const dist = Math.hypot(dx, dz);
+        toy.aiPhase = (toy.aiPhase ?? 0) + dt * (toy.aiKind === 'flee_frog' ? 8 : 11);
+        if (dist < 6.4 && dist > 0.01) {
+          const fleeSpd = toy.aiKind === 'flee_mouse' ? 5.6 : toy.aiKind === 'flee_frog' ? 4.3 : 3.8;
+          toy.pos.x += (dx / dist) * fleeSpd * dt;
+          toy.pos.z += (dz / dist) * fleeSpd * dt;
+          toy.pos.x = THREE.MathUtils.clamp(toy.pos.x, -this.layout.halfX + 1.8, this.layout.halfX - 1.8);
+          toy.pos.z = THREE.MathUtils.clamp(toy.pos.z, this.layout.loft.rect.maxZ + 1.4, this.layout.halfZ - 1.8);
+          toy.baseY = sampleGround(toy.pos.x, toy.pos.z, this.layout).height;
+          toy.mesh.rotation.y = Math.atan2(dx, dz);
+          const hop = toy.aiKind === 'flee_frog' ? Math.abs(Math.sin(toy.aiPhase)) * 0.65 : 0;
+          toy.mesh.position.set(toy.pos.x, toy.baseY + hop, toy.pos.z);
+          toy.shadowMesh.position.set(toy.pos.x, toy.baseY + 0.068, toy.pos.z);
+        }
+      } else if (toy.aiKind === 'aerial_heli' || toy.aiKind === 'aerial_plane') {
+        toy.aiPhase = (toy.aiPhase ?? 0) + dt * (toy.aiKind === 'aerial_heli' ? 0.52 : 0.72);
+        const rx = this.layout.halfX * 0.45;
+        const rz = this.layout.halfZ * 0.34;
+        toy.pos.x = Math.cos(toy.aiPhase) * rx;
+        toy.pos.z = Math.sin(toy.aiPhase) * rz;
+        toy.baseY = (toy.aiKind === 'aerial_heli' ? 2.6 : 2.2) + Math.sin(toy.aiPhase * 2) * 0.45;
+        toy.mesh.position.set(toy.pos.x, toy.baseY, toy.pos.z);
+        toy.mesh.rotation.y = -toy.aiPhase;
+        const rotor = toy.mesh.getObjectByName('rotor');
+        if (rotor) rotor.rotation.y += dt * 22;
+        toy.shadowMesh.position.set(toy.pos.x, 0.068, toy.pos.z);
+      } else if (toy.aiKind === 'domino') {
+        if (!toy.dominoFallen) {
+          const dist = Math.hypot(this.pos.x - toy.pos.x, this.pos.z - toy.pos.z);
+          if (dist < this.radius + 0.75 && Math.abs(this.pos.y - toy.baseY) < 1.2) {
+            this.triggerDominoChain(toy);
+          }
+        } else {
+          toy.dominoFallAngle = Math.min(Math.PI / 2 - 0.1, (toy.dominoFallAngle ?? 0) + dt * 6.5);
+          toy.mesh.rotation.z = toy.dominoFallAngle;
+          // Propagate to neighbor dominoes
+          if ((toy.dominoFallAngle ?? 0) > 0.45) {
+            for (const other of this.toys) {
+              if (other.aiKind === 'domino' && !other.dominoFallen && other.dominoChainId === toy.dominoChainId && other.dominoIndex !== undefined && toy.dominoIndex !== undefined && Math.abs(other.dominoIndex - toy.dominoIndex) === 1) {
+                other.dominoFallen = true;
+                this.sfx.playDominoClack(0.95 + Math.random() * 0.35);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateBrawlP2(dt: number): void {
+    let mx = 0;
+    let mz = 0;
+    if (this.keys.has('ArrowLeft')) mx -= 1;
+    if (this.keys.has('ArrowRight')) mx += 1;
+    if (this.keys.has('ArrowUp')) mz -= 1;
+    if (this.keys.has('ArrowDown')) mz += 1;
+    const len = Math.hypot(mx, mz);
+    if (len > 0) {
+      this.brawlP2Vel.x += (mx / len) * 26 * dt;
+      this.brawlP2Vel.z += (mz / len) * 26 * dt;
+      this.brawlP2Yaw = Math.atan2(-mx, -mz);
+    } else {
+      const damp = Math.exp(-5 * dt);
+      this.brawlP2Vel.x *= damp;
+      this.brawlP2Vel.z *= damp;
+    }
+    const maxS = 9.4 + (this.brawlP2Radius - START_RADIUS) * 2.0;
+    const spd = Math.hypot(this.brawlP2Vel.x, this.brawlP2Vel.z);
+    if (spd > maxS && this.brawlP2DashBurst <= 0) {
+      this.brawlP2Vel.x = (this.brawlP2Vel.x / spd) * maxS;
+      this.brawlP2Vel.z = (this.brawlP2Vel.z / spd) * maxS;
+    }
+    this.brawlP2DashBurst = Math.max(0, this.brawlP2DashBurst - dt);
+    if (this.keys.has('ShiftRight') && this.brawlP2Grounded) {
+      this.brawlP2DashCharge = Math.min(1, this.brawlP2DashCharge + dt * 1.4);
+    } else if (this.brawlP2DashCharge > 0.25) {
+      const pwr = 14 + this.brawlP2DashCharge * 10;
+      this.brawlP2Vel.x = -Math.sin(this.brawlP2Yaw) * pwr;
+      this.brawlP2Vel.z = -Math.cos(this.brawlP2Yaw) * pwr;
+      this.brawlP2DashBurst = 0.35;
+      this.brawlP2DashCharge = 0;
+    }
+
+    this.brawlP2Pos.x = THREE.MathUtils.clamp(this.brawlP2Pos.x + this.brawlP2Vel.x * dt, -this.layout.halfX + this.brawlP2Radius, this.layout.halfX - this.brawlP2Radius);
+    this.brawlP2Pos.z = THREE.MathUtils.clamp(this.brawlP2Pos.z + this.brawlP2Vel.z * dt, -this.layout.halfZ + this.brawlP2Radius, this.layout.halfZ - this.brawlP2Radius);
+    this.brawlP2Pos.y = sampleGround(this.brawlP2Pos.x, this.brawlP2Pos.z, this.layout).height;
+    this.brawlP2Radius = THREE.MathUtils.lerp(this.brawlP2Radius, this.brawlP2TargetRadius, Math.min(1, dt * 8));
+    this.brawlP2Root.position.set(this.brawlP2Pos.x, this.brawlP2Pos.y + this.brawlP2Radius, this.brawlP2Pos.z);
+    this.brawlP2Root.scale.setScalar(this.brawlP2Radius);
+    this.brawlP2Shadow.position.set(this.brawlP2Pos.x, this.brawlP2Pos.y + 0.068, this.brawlP2Pos.z);
+    this.brawlP2Shadow.scale.setScalar(this.brawlP2Radius * 1.15);
+
+    // P2 toy pickups
+    for (const toy of this.toys) {
+      if (toy.collected || this.brawlP2Radius < toy.reqRadius) continue;
+      if (Math.hypot(this.brawlP2Pos.x - toy.pos.x, this.brawlP2Pos.z - toy.pos.z) < this.brawlP2Radius + toy.hitRadius * 0.85) {
+        toy.collected = true;
+        toy.mesh.visible = false;
+        toy.shadowMesh.visible = false;
+        this.brawlP2TargetRadius = Math.min(this.maxAllowedRadius(), this.brawlP2TargetRadius + toy.growth);
+        this.brawlP2Score += toy.isGolden ? 3 : 1;
+        this.brawlP2Tier = this.brawlP2TargetRadius >= TIER4_RADIUS ? 4 : this.brawlP2TargetRadius >= TIER3_RADIUS ? 3 : this.brawlP2TargetRadius >= TIER2_RADIUS ? 2 : 1;
+        this.sfx.playPop(0.85);
+      }
+    }
+
+    // Bump-steal between P1 and P2!
+    this.brawlP2BumpCd = Math.max(0, this.brawlP2BumpCd - dt);
+    const d12 = Math.hypot(this.pos.x - this.brawlP2Pos.x, this.pos.z - this.brawlP2Pos.z);
+    if (d12 < this.radius + this.brawlP2Radius && this.brawlP2BumpCd <= 0) {
+      const nx = (this.pos.x - this.brawlP2Pos.x) / (d12 || 1);
+      const nz = (this.pos.z - this.brawlP2Pos.z) / (d12 || 1);
+      this.vel.x = nx * 9.5;
+      this.vel.z = nz * 9.5;
+      this.brawlP2Vel.x = -nx * 9.5;
+      this.brawlP2Vel.z = -nz * 9.5;
+      this.brawlP2BumpCd = 0.85;
+      this.sfx.playBumpLoseToy();
+      if (this.radius > this.brawlP2Radius * 1.1 && this.brawlP2Score > 0) {
+        const steal = Math.min(2, this.brawlP2Score);
+        this.brawlP2Score -= steal;
+        this.brawlP1Score += steal;
+        this.spawnPopup(`P1 STEAL +${steal}!`, '#FF6B6B', this.pos.x, this.pos.y + 1.8, this.pos.z, 1.3);
+      } else if (this.brawlP2Radius > this.radius * 1.1 && this.brawlP1Score > 0) {
+        const steal = Math.min(2, this.brawlP1Score);
+        this.brawlP1Score -= steal;
+        this.brawlP2Score += steal;
+        this.spawnPopup(`P2 STEAL +${steal}!`, '#4DA8E0', this.brawlP2Pos.x, this.brawlP2Pos.y + 1.8, this.brawlP2Pos.z, 1.3);
+      }
+    }
+  }
+
+  private updateOnlineSync(dt: number): void {
+    this.netSyncAccum += dt;
+    if (this.selfEmoteTimer > 0) {
+      this.selfEmoteTimer = Math.max(0, this.selfEmoteTimer - dt);
+      if (this.selfEmoteTimer === 0) this.selfEmote = null;
+    }
+    if (this.netSyncAccum >= 0.08) {
+      this.netSyncAccum = 0;
+      this.mp.sendState({
+        id: this.mp.selfId,
+        name: this.save.playerName || 'Roller',
+        color: this.save.playerBadgeColor || '#FF6B6B',
+        skin: this.save.selectedSkin,
+        x: this.pos.x,
+        y: this.pos.y,
+        z: this.pos.z,
+        r: this.radius,
+        yaw: this.headingYaw,
+        tier: this.tier,
+        collected: this.totalRolled,
+        form: this.activeForm,
+        emote: this.selfEmote,
+        emoteTimer: this.selfEmoteTimer,
+        lastSeen: performance.now(),
+        isHost: this.mp.isHost,
+      });
+    }
+    // Check bump-steal with remote players
+    const leaderId = this.buildOnlineLeaderboard()[0]?.id;
+    this.onlineConnectedPlayers.forEach((p) => {
+      const vis = this.remoteVisuals.get(p.id);
+      if (vis) {
+        vis.root.position.lerp(this._tmpV.set(p.x, p.y + p.r, p.z), Math.min(1, dt * 12));
+        vis.ball.scale.setScalar(p.r);
+        vis.ring.scale.setScalar(p.r * 1.25);
+        vis.crown.visible = p.id === leaderId;
+        vis.crown.position.y = p.r + 0.65;
+        vis.crown.rotation.y += dt * 2.5;
+      }
+      if (this.mp.onlineMode === 'royale' && this.bumpCooldown <= 0) {
+        const d = Math.hypot(this.pos.x - p.x, this.pos.z - p.z);
+        if (d < this.radius + p.r && this.radius > p.r * 1.15) {
+          this.bumpCooldown = 1.2;
+          this.mp.sendBumpSteal(this.mp.selfId, p.id, 2);
+          this.sfx.playMegaThump();
+        }
+      }
+    });
+  }
+
+  private syncRemoteVisuals(players: RemotePlayerState[]): void {
+    const ids = new Set(players.map((p) => p.id));
+    this.remoteVisuals.forEach((v, id) => {
+      if (!ids.has(id)) {
+        this.remotesGroup.remove(v.root);
+        this.remoteVisuals.delete(id);
+      }
+    });
+    for (const p of players) {
+      if (!this.remoteVisuals.has(p.id)) {
+        const root = new THREE.Group();
+        const ball = new THREE.Mesh(
+          new THREE.SphereGeometry(1, 18, 14),
+          this.mats.createPlayerBallMaterial(new THREE.Color(p.color || '#4DA8E0').getHex(), 0xffffff)
+        );
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(1.0, 0.08, 8, 22),
+          this.mats.get(new THREE.Color(p.color || '#4DA8E0').getHex(), 'plastic', 0.7)
+        );
+        ring.rotation.x = Math.PI / 2;
+        const crown = new THREE.Mesh(
+          new THREE.ConeGeometry(0.45, 0.65, 5),
+          this.mats.get(COLORS.GOLD, 'metal', 0.5)
+        );
+        crown.visible = false;
+        root.add(ball, ring, crown);
+        this.remotesGroup.add(root);
+        this.remoteVisuals.set(p.id, { root, ball, ring, crown });
+      }
+    }
+  }
+
+  private clearRemoteVisuals(): void {
+    while (this.remotesGroup.children.length) this.remotesGroup.remove(this.remotesGroup.children[0]);
+    this.remoteVisuals.clear();
+  }
+
+  private placeSandboxItemAtPointer(e: PointerEvent): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(groundPlane, hit)) return;
+    const x = THREE.MathUtils.clamp(hit.x, -this.layout.halfX + 2, this.layout.halfX - 2);
+    const z = THREE.MathUtils.clamp(hit.z, -this.layout.halfZ + 2, this.layout.halfZ - 2);
+    const y = sampleGround(x, z, this.layout).height;
+    this.sandboxItems.push({
+      id: `sb_${Date.now()}_${this.sandboxItems.length}`,
+      kind: this.sandboxSelectedKind,
+      x: Math.round(x * 10) / 10,
+      y,
+      z: Math.round(z * 10) / 10,
+      rotY: 0,
+    });
+    this.rebuildSandboxVisuals();
+    this.persistSave();
+    this.sfx.playPop(1.2);
+    this.pushHudSnapshot(true);
+  }
+
+  private rebuildSandboxVisuals(): void {
+    while (this.sandboxGroup.children.length) this.sandboxGroup.remove(this.sandboxGroup.children[0]);
+    this.sandboxMeshes = [];
+    for (const item of this.sandboxItems) {
+      const g = new THREE.Group();
+      g.position.set(item.x, item.y, item.z);
+      if (item.kind === 'spring') {
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.3, 18), this.mats.get(COLORS.YELLOW, 'plastic', 0.25));
+        cap.position.y = 0.25;
+        g.add(cap);
+      } else if (item.kind === 'ramp') {
+        const ramp = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.3, 3.2), this.mats.get(COLORS.WOOD, 'wood'));
+        ramp.position.y = 0.45;
+        ramp.rotation.x = 0.32;
+        g.add(ramp);
+      } else if (item.kind === 'bumper') {
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 1.0, 16), this.mats.get(COLORS.CORAL, 'plastic'));
+        b.position.y = 0.5;
+        g.add(b);
+      } else if (item.kind === 'magnet') {
+        const m = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), this.mats.get(COLORS.MAGNET_RED, 'metal', 0.4));
+        m.position.y = 0.5;
+        g.add(m);
+      } else {
+        const f = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.95, 0.85, 16), this.mats.get(COLORS.TEAL, 'plastic', 0.3));
+        f.position.y = 0.42;
+        g.add(f);
+      }
+      this.sandboxGroup.add(g);
+      this.sandboxMeshes.push({ item, group: g, spawnAccum: 0 });
+    }
+  }
+
+  private updateSandboxFountains(dt: number): void {
+    for (const sm of this.sandboxMeshes) {
+      const d = Math.hypot(this.pos.x - sm.item.x, this.pos.z - sm.item.z);
+      if (sm.item.kind === 'spring' && d < 1.2 + this.radius * 0.4 && Math.abs(this.pos.y - sm.item.y) < 1.0 && this.padCooldown <= 0) {
+        this.vel.y = 14.5;
+        this.grounded = false;
+        this.padCooldown = 0.45;
+        this.sfx.playBoing(1.25);
+      } else if (sm.item.kind === 'bumper' && d < 1.05 + this.radius && Math.abs(this.pos.y - sm.item.y) < 1.1 && this.bumpCooldown <= 0) {
+        const nx = (this.pos.x - sm.item.x) / (d || 1);
+        const nz = (this.pos.z - sm.item.z) / (d || 1);
+        this.vel.x = nx * 11.5;
+        this.vel.z = nz * 11.5;
+        this.bumpCooldown = 0.25;
+        this.sfx.playBoing(0.95);
+      } else if (sm.item.kind === 'magnet' && d < 7.5 && d > 0.6) {
+        this.vel.x += ((sm.item.x - this.pos.x) / d) * 6.5 * dt;
+        this.vel.z += ((sm.item.z - this.pos.z) / d) * 6.5 * dt;
+      } else if (sm.item.kind === 'fountain') {
+        sm.spawnAccum += dt;
+        if (sm.spawnAccum > 4.2 && this.toys.filter((t) => !t.collected).length < 120) {
+          sm.spawnAccum = 0;
+          const a = Math.random() * Math.PI * 2;
+          this.addToy('gold_star', 1, sm.item.x + Math.cos(a) * 1.4, sm.item.y, sm.item.z + Math.sin(a) * 1.4, true, Math.random() < 0.25);
+        }
+      }
+    }
   }
 
   public dispose(): void {
     this.disposed = true;
+    this.sfx.stopMusic();
+    this.sfx.setRainAmbience(false);
+    this.mp.dispose();
+    if (this.clipUrl) URL.revokeObjectURL(this.clipUrl);
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
-    document.removeEventListener('visibilitychange', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.resizeObserver?.disconnect();
 
     this.builtArena?.dispose();
     this.toyGeos.dispose();
+    this.subtleRingGeo.dispose();
     this.playerContactGeo.dispose();
     this.toyShadowMat.dispose();
     this.tierAuraMat.dispose();
     this.chargeRingMat.dispose();
+    this.formRingMat.dispose();
     this.mats.dispose();
     this.textures.dispose();
     this.renderer.dispose();

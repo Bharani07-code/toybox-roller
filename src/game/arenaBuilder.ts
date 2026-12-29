@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { COLORS, PALETTE } from './config';
+import { COLORS, PALETTE, type SeasonId, type StageId } from './config';
 import type { MaterialLibrary } from './materials';
 import type { ProceduralTextures } from './textures';
 import type { WorldLayout } from './worldLayout';
@@ -40,6 +40,11 @@ export interface BuiltArena {
   beanbagGroups: Map<string, THREE.Group>;
   dustMotes: THREE.Points;
   lampLight: THREE.PointLight;
+  windowSkyMat: THREE.MeshBasicMaterial;
+  rainGroup: THREE.Group;
+  puddleMeshes: THREE.Mesh[];
+  snowPoints: THREE.Points | null;
+  sunbeamMeshes: THREE.Mesh[];
   dispose: () => void;
 }
 
@@ -48,7 +53,9 @@ export function buildPlayroomArena(
   layout: WorldLayout,
   mats: MaterialLibrary,
   textures: ProceduralTextures,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  stageId: StageId = 'playroom',
+  seasonId: SeasonId = 'classic'
 ): BuiltArena {
   // Clean previous arena children & track locally created disposable resources
   while (parent.children.length) parent.remove(parent.children[0]);
@@ -69,34 +76,43 @@ export function buildPlayroomArena(
   /* =========================================================
      ZONE 1 — CENTRAL PLAYMAT HUB (Floor, Rug, Train Track)
      ========================================================= */
+  const baseFloorMap =
+    stageId === 'blanket_fort'
+      ? textures.quiltFloorMap
+      : stageId === 'sandbox_patio'
+        ? textures.deckFloorMap
+        : stageId === 'kitchen_counter'
+          ? textures.kitchenTileMap
+          : textures.woodFloorMap;
+
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.woodFloorMap,
-      bumpMap: textures.woodFloorBump,
-      bumpScale: 0.045,
-      roughnessMap: textures.woodFloorRough,
-      roughness: 0.68,
-      metalness: 0.02,
+      color: stageId === 'blanket_fort' ? 0xd9dcff : 0xffffff,
+      map: baseFloorMap,
+      bumpMap: stageId === 'kitchen_counter' ? undefined : textures.woodFloorBump,
+      bumpScale: 0.04,
+      roughnessMap: stageId === 'playroom' ? textures.woodFloorRough : undefined,
+      roughness: stageId === 'kitchen_counter' ? 0.28 : stageId === 'blanket_fort' ? 0.92 : 0.68,
+      metalness: stageId === 'kitchen_counter' ? 0.08 : 0.02,
     })
   );
-  textures.woodFloorMap.repeat.set(Math.max(4, Math.round(fullW / 9)), Math.max(3, Math.round(fullD / 9)));
-  textures.woodFloorBump.repeat.copy(textures.woodFloorMap.repeat);
-  textures.woodFloorRough.repeat.copy(textures.woodFloorMap.repeat);
+  baseFloorMap.repeat.set(Math.max(4, Math.round(fullW / 8.5)), Math.max(3, Math.round(fullD / 8.5)));
+  textures.woodFloorBump.repeat.copy(baseFloorMap.repeat);
+  textures.woodFloorRough.repeat.copy(baseFloorMap.repeat);
 
   const floorMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(fullW + 4, fullD + 4)), floorMat);
   floorMesh.rotation.x = -Math.PI / 2;
   floorMesh.receiveShadow = true;
   parent.add(floorMesh);
 
-  // Stitched circular playmat rug (offset Y >= 0.02 to prevent Z-fighting)
+  // Stitched circular playmat rug (or soft sand pit on Backyard Sandbox stage!)
   const rugMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.rugMap,
+      color: stageId === 'sandbox_patio' ? COLORS.SAND_TAN : stageId === 'blanket_fort' ? 0x6f74b8 : 0xffffff,
+      map: stageId === 'sandbox_patio' ? textures.feltMap : textures.rugMap,
       bumpMap: textures.rugBump,
-      bumpScale: 0.03,
-      roughness: 0.94,
+      bumpScale: stageId === 'sandbox_patio' ? 0.05 : 0.03,
+      roughness: stageId === 'sandbox_patio' ? 0.98 : 0.94,
       metalness: 0.0,
     })
   );
@@ -107,6 +123,105 @@ export function buildPlayroomArena(
   rugDisc.position.set(0, 0.028, layout.trainTrack.centerZ);
   rugDisc.receiveShadow = true;
   parent.add(rugDisc);
+
+  // Stage-specific floor details: Kitchen butter drift lanes & Sandbox rim
+  if (stageId === 'sandbox_patio') {
+    const rim = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(layout.rugRadius + 0.12, 0.24, 10, 42)),
+      mats.get(COLORS.WOOD_DARK, 'wood')
+    );
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(0, 0.14, layout.trainTrack.centerZ);
+    parent.add(rim);
+  } else if (stageId === 'kitchen_counter') {
+    const butterMat = trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: COLORS.BUTTER_YELLOW,
+        roughness: 0.14,
+        metalness: 0.02,
+        clearcoat: 0.9,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.2, 0.04, halfZ * 0.6)), butterMat);
+      strip.position.set(side * halfX * 0.24, 0.022, (layout.loft.rect.maxZ + layout.fort.centerZ) * 0.5 + 0.6);
+      strip.receiveShadow = true;
+      parent.add(strip);
+    }
+  }
+
+  // Interactive Physics Surface Zones (soap foam, plush carpet, magnet strip, rainy puddles)
+  const puddleMeshes: THREE.Mesh[] = [];
+  for (const sz of layout.surfaceZones) {
+    if (sz.kind === 'soap') {
+      const soapMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          map: textures.soapPatchMap,
+          transparent: true,
+          opacity: 0.88,
+          roughness: 0.12,
+          clearcoat: 1.0,
+          depthWrite: false,
+        })
+      );
+      const patch = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(1, 28)), soapMat);
+      patch.rotation.x = -Math.PI / 2;
+      patch.scale.set(sz.radiusX, sz.radiusZ, 1);
+      patch.position.set(sz.x, 0.042, sz.z);
+      parent.add(patch);
+    } else if (sz.kind === 'carpet') {
+      const carpetMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x9b5de5,
+          map: textures.feltMap,
+          bumpMap: textures.feltBump,
+          bumpScale: 0.04,
+          roughness: 0.98,
+        })
+      );
+      const patch = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1, 1.03, 0.06, 28)), carpetMat);
+      patch.scale.set(sz.radiusX, 1, sz.radiusZ);
+      patch.position.set(sz.x, 0.03, sz.z);
+      patch.receiveShadow = true;
+      parent.add(patch);
+    } else if (sz.kind === 'magnet_strip') {
+      const magMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.magnetStripMap,
+          emissive: new THREE.Color(0x4da8e0),
+          emissiveIntensity: 0.45,
+          roughness: 0.35,
+          metalness: 0.45,
+        })
+      );
+      const strip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sz.radiusX * 2, 0.048, sz.radiusZ * 2)), magMat);
+      strip.position.set(sz.x, 0.025, sz.z);
+      parent.add(strip);
+    } else if (sz.kind === 'puddle') {
+      const pudMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x72b6e6,
+          roughness: 0.06,
+          metalness: 0.15,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false,
+        })
+      );
+      const pud = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(1, 24)), pudMat);
+      pud.rotation.x = -Math.PI / 2;
+      pud.scale.set(sz.radiusX, sz.radiusZ, 1);
+      pud.position.set(sz.x, 0.046, sz.z);
+      pud.visible = false;
+      parent.add(pud);
+      puddleMeshes.push(pud);
+    }
+  }
 
   // Miniature wooden train oval track loop (Instanced sleepers + smooth rail curves)
   const { radiusX, radiusZ, centerX, centerZ } = layout.trainTrack;
@@ -246,10 +361,10 @@ export function buildPlayroomArena(
   parent.add(lipTrim);
 
   // Recessed colorful cubby drawers on the front face (south edge of loft)
-  const cubbyCount = 6;
+  const cubbyCount = Math.max(6, Math.min(16, Math.round(loftW / 5.4)));
   const cubbyW = (loftW - 2.4) / cubbyCount;
   const cubbyGeo = trackGeo(new THREE.BoxGeometry(cubbyW - 0.45, loftH * 0.62, 0.18));
-  const knobGeo = trackGeo(new THREE.SphereGeometry(0.14, 10, 8));
+  const knobGeo = trackGeo(new THREE.SphereGeometry(Math.max(0.14, loftH * 0.055), 10, 8));
   for (let i = 0; i < cubbyCount; i++) {
     const cx = lr.minX + 1.2 + cubbyW * (i + 0.5);
     const col = PALETTE[i % PALETTE.length];
@@ -786,12 +901,13 @@ export function buildPlayroomArena(
   parent.add(fortBanner);
 
   // Painted golden sunbeam pools streaming from the sunlit Bay Window & West side window
+  const sunbeamMeshes: THREE.Mesh[] = [];
   const sunbeamMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xffdf8c,
       map: textures.sunbeamFloorMap,
       transparent: true,
-      opacity: 0.26,
+      opacity: stageId === 'blanket_fort' ? 0.08 : 0.26,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     })
@@ -807,6 +923,7 @@ export function buildPlayroomArena(
     pool.rotation.z = rot;
     pool.position.set(bx, 0.064, bz);
     parent.add(pool);
+    sunbeamMeshes.push(pool);
   }
 
   // Soft feathered sunbeam glow near the South Bay Window (kept far from center rug)
@@ -868,17 +985,40 @@ export function buildPlayroomArena(
   // Lower bay window wainscot sill
   addWall(bayHalf * 2, 1.35, wallT, 0, 0.675, halfZ + wallT / 2);
 
-  // Bright sky pane behind the bay window
+  // Bright sky pane behind the bay window (toggled for twilight/night/rainy modes!)
   const windowSkyMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      map: textures.windowSkyMap,
+      map: stageId === 'blanket_fort' ? textures.nightSkyMap : textures.windowSkyMap,
     })
   );
   const windowPane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(bayHalf * 2, wallHeight - 1.1)), windowSkyMat);
   windowPane.position.set(0, 1.35 + (wallHeight - 1.1) / 2, halfZ + wallT * 0.72);
   windowPane.rotation.y = Math.PI;
   parent.add(windowPane);
+
+  // Rain streaks displayed outside the bay window during Rainy Afternoon
+  const rainGroup = new THREE.Group();
+  const rainMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xd4ecff,
+      transparent: true,
+      opacity: 0.65,
+    })
+  );
+  const rainGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.75, 0.06));
+  for (let i = 0; i < 42; i++) {
+    const drop = new THREE.Mesh(rainGeo, rainMat);
+    drop.position.set(
+      (Math.random() * 2 - 1) * bayHalf * 0.92,
+      1.6 + Math.random() * (wallHeight - 1.2),
+      halfZ + wallT * 0.52
+    );
+    drop.rotation.z = 0.14;
+    rainGroup.add(drop);
+  }
+  rainGroup.visible = false;
+  parent.add(rainGroup);
 
   // Crisp white window mullions/muntins
   const mullionW = bayHalf * 2;
@@ -901,14 +1041,15 @@ export function buildPlayroomArena(
   parent.add(sideFrame);
 
   // Festive playroom bunting pennants along the North wall above the Loft Play Table
-  const flagGeo = trackGeo(new THREE.ConeGeometry(0.55, 1.1, 3));
-  const flagCount = 12;
+  const flagScale = Math.max(1, Math.min(1.8, layout.arenaSize / 56));
+  const flagGeo = trackGeo(new THREE.ConeGeometry(0.55 * flagScale, 1.1 * flagScale, 3));
+  const flagCount = Math.max(12, Math.min(28, Math.round(fullW / 4.2)));
   for (let i = 0; i < flagCount; i++) {
     const t = i / (flagCount - 1);
-    const fx = -halfX * 0.8 + t * (halfX * 1.6);
-    const fy = wallHeight - 0.2 - Math.sin(t * Math.PI) * 0.75;
+    const fx = -halfX * 0.86 + t * (halfX * 1.72);
+    const fy = wallHeight - 0.2 - Math.sin(t * Math.PI) * (0.9 * flagScale);
     const flag = new THREE.Mesh(flagGeo, mats.get(PALETTE[i % PALETTE.length], 'felt'));
-    flag.position.set(fx, fy - 0.55, -halfZ + 0.28);
+    flag.position.set(fx, fy - 0.55 * flagScale, -halfZ + 0.28);
     flag.rotation.z = Math.PI;
     parent.add(flag);
   }
@@ -916,11 +1057,11 @@ export function buildPlayroomArena(
   /* =========================================================
      FLOATING SUNLIT DUST MOTES
      ========================================================= */
-  const moteCount = 90;
+  const moteCount = Math.min(150, Math.max(90, Math.round(layout.arenaSize * 1.35)));
   const motePositions = new Float32Array(moteCount * 3);
   for (let i = 0; i < moteCount; i++) {
     motePositions[i * 3] = (Math.random() * 2 - 1) * halfX * 0.92;
-    motePositions[i * 3 + 1] = 0.8 + Math.random() * 6.8;
+    motePositions[i * 3 + 1] = 0.8 + Math.random() * (wallHeight * 0.82);
     motePositions[i * 3 + 2] = (Math.random() * 2 - 1) * halfZ * 0.92;
   }
   const moteGeo = trackGeo(new THREE.BufferGeometry());
@@ -939,6 +1080,104 @@ export function buildPlayroomArena(
   const dustMotes = new THREE.Points(moteGeo, moteMat);
   parent.add(dustMotes);
 
+  // Stage-specific ambient set-dressing (Fairy lights, Cereal boxes, Rolling pin bumpers)
+  if (stageId === 'blanket_fort') {
+    const bulbGeo = trackGeo(new THREE.SphereGeometry(0.22, 8, 6));
+    for (let i = 0; i < 16; i++) {
+      const t = i / 15;
+      const lx = -halfX * 0.85 + t * halfX * 1.7;
+      const ly = wallHeight - 0.8 - Math.sin(t * Math.PI) * 0.7;
+      const color = [0xffe082, 0xffab91, 0xb39ddb, 0x80deea][i % 4];
+      const bulb = new THREE.Mesh(bulbGeo, mats.get(color, 'plastic', 1.4));
+      bulb.position.set(lx, ly, -halfZ + 0.45);
+      parent.add(bulb);
+    }
+  } else if (stageId === 'kitchen_counter') {
+    // Giant cereal boxes flanking the North loft wall
+    const cerealColors = [COLORS.CORAL, COLORS.YELLOW, COLORS.SKY];
+    for (let i = 0; i < 3; i++) {
+      const box = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(2.6, 4.1, 1.1)),
+        mats.get(cerealColors[i], 'matte')
+      );
+      box.position.set(-halfX * 0.56 + i * halfX * 0.56, loftH + 2.05, -halfZ + 0.8);
+      parent.add(box);
+    }
+    // Giant wooden rolling pin props near the window bay
+    for (const side of [-1, 1]) {
+      const pin = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 3.6, 14)),
+        mats.get(COLORS.WOOD_LIGHT, 'wood')
+      );
+      pin.rotation.z = Math.PI / 2;
+      pin.position.set(side * (halfX * 0.46), 0.42, halfZ * 0.78);
+      parent.add(pin);
+    }
+  }
+
+  // Seasonal room skins (Winter Snow-Globe, Lantern Festival, Spooky Attic)
+  let snowPoints: THREE.Points | null = null;
+  if (seasonId === 'winter') {
+    const sc = isSoftwareGl ? 65 : 140;
+    const sp = new Float32Array(sc * 3);
+    for (let i = 0; i < sc; i++) {
+      sp[i * 3] = (Math.random() * 2 - 1) * halfX * 0.94;
+      sp[i * 3 + 1] = 0.5 + Math.random() * 8.5;
+      sp[i * 3 + 2] = (Math.random() * 2 - 1) * halfZ * 0.94;
+    }
+    const sg = trackGeo(new THREE.BufferGeometry());
+    sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+    const sm = trackMat(
+      new THREE.PointsMaterial({
+        color: 0xffffff,
+        map: textures.particleSoftMap,
+        size: 0.45,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      })
+    );
+    snowPoints = new THREE.Points(sg, sm);
+    parent.add(snowPoints);
+    // Candy-cane corner poles
+    const poleGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 4.8, 12));
+    [
+      [-halfX + 1.2, -halfZ + 1.2],
+      [halfX - 1.2, -halfZ + 1.2],
+      [-halfX + 1.2, halfZ - 1.2],
+      [halfX - 1.2, halfZ - 1.2],
+    ].forEach(([px, pz], idx) => {
+      const pole = new THREE.Mesh(poleGeo, mats.get(idx % 2 === 0 ? COLORS.CORAL : COLORS.CREAM, 'plastic'));
+      pole.position.set(px, 2.4, pz);
+      parent.add(pole);
+    });
+  } else if (seasonId === 'lantern') {
+    const lGeo = trackGeo(new THREE.SphereGeometry(0.65, 14, 12));
+    for (let i = 0; i < 6; i++) {
+      const lx = -halfX * 0.72 + (i / 5) * halfX * 1.44;
+      const lantern = new THREE.Mesh(lGeo, mats.get(i % 2 === 0 ? COLORS.CORAL : COLORS.GOLD, 'matte', 1.0));
+      lantern.scale.set(0.95, 1.18, 0.95);
+      lantern.position.set(lx, wallHeight - 1.1, -halfZ + 2.2);
+      parent.add(lantern);
+    }
+  } else if (seasonId === 'spooky') {
+    const pGeo = trackGeo(new THREE.SphereGeometry(0.68, 14, 10));
+    const stemGeo = trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 0.35, 8));
+    [
+      [-halfX * 0.45, halfZ * 0.65],
+      [halfX * 0.45, halfZ * 0.65],
+      [-halfX * 0.72, -halfZ * 0.28],
+      [halfX * 0.72, -halfZ * 0.28],
+    ].forEach(([px, pz]) => {
+      const pk = new THREE.Mesh(pGeo, mats.get(COLORS.ORANGE, 'matte', 0.28));
+      pk.scale.set(1.1, 0.85, 1.1);
+      pk.position.set(px, 0.56, pz);
+      const st = new THREE.Mesh(stemGeo, mats.get(COLORS.MINT, 'wood'));
+      st.position.set(px, 1.18, pz);
+      parent.add(pk, st);
+    });
+  }
+
   return {
     trainCars,
     fortBlocks,
@@ -951,6 +1190,11 @@ export function buildPlayroomArena(
     beanbagGroups,
     dustMotes,
     lampLight,
+    windowSkyMat,
+    rainGroup,
+    puddleMeshes,
+    snowPoints,
+    sunbeamMeshes,
     dispose: () => {
       disposables.forEach((d) => d.dispose());
     },

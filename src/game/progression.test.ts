@@ -78,3 +78,51 @@ test('toy slides start flush on loft deck and end on floor', () => {
     assert.ok(Math.abs(end.y) < 0.001);
   }
 });
+
+test('challenge hash and sandbox share code round-trip cleanly', async () => {
+  const {
+    encodeChallengeHash,
+    decodeChallengeHash,
+    encodeSandboxCode,
+    decodeSandboxCode,
+    spinMutatorWheel,
+    normalizeSave,
+  } = await import('./progression');
+  const hash = encodeChallengeHash({
+    seed: 'PLAY42',
+    stage: 'kitchen_counter',
+    diffIdx: 2,
+    mutator: 'low_gravity',
+  });
+  const parsed = decodeChallengeHash(hash);
+  assert.ok(parsed);
+  assert.equal(parsed.seed, 'PLAY42');
+  assert.equal(parsed.stage, 'kitchen_counter');
+  assert.equal(parsed.diffIdx, 2);
+  assert.equal(parsed.mutator, 'low_gravity');
+
+  const sbCode = encodeSandboxCode([
+    { id: '1', kind: 'spring', x: 2.5, y: 0, z: -3.1, rotY: 0.5 },
+    { id: '2', kind: 'fountain', x: -1, y: 0, z: 4, rotY: 0 },
+  ]);
+  const sbDecoded = decodeSandboxCode(sbCode);
+  assert.equal(sbDecoded.length, 2);
+  assert.equal(sbDecoded[0].kind, 'spring');
+  assert.equal(sbDecoded[1].kind, 'fountain');
+
+  const mut = spinMutatorWheel(createSeededRng(12));
+  assert.notEqual(mut, 'none');
+
+  // Legacy v3 migration preserves stars/coins/records
+  const migrated = normalizeSave({
+    coins: 120,
+    records: { easy: { stars: 3, bestTime: 40 } },
+    unlockedSkins: ['classic', 'soccer'],
+  });
+  assert.equal(migrated.schemaVersion, 4);
+  assert.equal(migrated.coins, 120);
+  assert.ok(migrated.totalStars >= 3);
+  assert.ok(migrated.unlockedStages.includes('playroom'));
+  assert.ok(migrated.unlockedSkins.includes('soccer'));
+});
+

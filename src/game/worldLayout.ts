@@ -1,4 +1,4 @@
-import type { ZoneId } from './config';
+import type { StageId, TimeOfDayId, ZoneId } from './config';
 
 export interface Rect2D {
   minX: number;
@@ -75,6 +75,17 @@ export interface SlideDef {
   colorHex: number;
 }
 
+export type SurfaceZoneKind = 'soap' | 'carpet' | 'magnet_strip' | 'sand' | 'butter' | 'puddle';
+
+export interface SurfaceZoneDef {
+  id: string;
+  kind: SurfaceZoneKind;
+  x: number;
+  z: number;
+  radiusX: number;
+  radiusZ: number;
+}
+
 export interface WorldLayout {
   arenaSize: number;
   halfX: number;
@@ -90,6 +101,8 @@ export interface WorldLayout {
   solids: SolidBoxDef[];
   fort: FortArchDef;
   zones: Record<ZoneId, Rect2D>;
+  surfaceZones: SurfaceZoneDef[];
+  bossSpawn: { x: number; y: number; z: number };
   trainTrack: TrainTrackDef;
   rugRadius: number;
   windowBayXHalf: number;
@@ -104,14 +117,14 @@ export interface WorldLayout {
  * Generates the deterministic 5-zone playroom layout scaled to the difficulty's arenaSize.
  */
 export function createWorldLayout(arenaSize: number): WorldLayout {
-  const halfX = arenaSize * 0.62;
-  const halfZ = arenaSize * 0.52;
-  const wallHeight = 5.4;
+  const halfX = arenaSize * 0.56;
+  const halfZ = arenaSize * 0.5;
+  const wallHeight = Math.max(6.2, Math.min(14.5, arenaSize * 0.13));
 
-  // Elevated Loft Play Table along the North edge
-  const loftHeight = 2.65;
-  const loftFrontZ = -halfZ * 0.44;
-  const loftHalfW = halfX * 0.82;
+  // Elevated Loft Play Table along the North edge (monumental on larger maps)
+  const loftHeight = Math.max(2.65, Math.min(4.2, 2.3 + arenaSize * 0.017));
+  const loftFrontZ = -halfZ * 0.46;
+  const loftHalfW = halfX * 0.84;
   const loftRect: Rect2D = {
     minX: -loftHalfW,
     maxX: loftHalfW,
@@ -120,8 +133,8 @@ export function createWorldLayout(arenaSize: number): WorldLayout {
   };
 
   // Wide slanted ramps connecting Central Hub seamlessly to the Loft Play Table
-  const rampWidth = Math.max(4.4, Math.min(5.6, arenaSize * 0.145));
-  const rampLen = Math.max(5.0, Math.min(6.4, halfZ * 0.34));
+  const rampWidth = Math.max(4.8, Math.min(9.5, arenaSize * 0.11));
+  const rampLen = Math.max(6.0, Math.min(12.5, halfZ * 0.34));
   const rampWestX = -halfX * 0.42;
   const rampEastX = halfX * 0.42;
   const ramps: RampDef[] = [
@@ -149,35 +162,35 @@ export function createWorldLayout(arenaSize: number): WorldLayout {
   const slides: SlideDef[] = [
     {
       id: 'slide_west',
-      startX: -loftHalfW + 0.8,
+      startX: -loftHalfW + 1.2,
       startY: loftHeight,
       startZ: loftFrontZ - 0.1,
       endX: -halfX * 0.72,
       endY: 0,
-      endZ: loftFrontZ + rampLen + 1.8,
-      width: 2.25,
+      endZ: loftFrontZ + rampLen + Math.max(2.2, arenaSize * 0.04),
+      width: Math.max(2.4, Math.min(3.4, arenaSize * 0.036)),
       colorHex: 0xff6b6b,
     },
     {
       id: 'slide_east',
-      startX: loftHalfW - 0.8,
+      startX: loftHalfW - 1.2,
       startY: loftHeight,
       startZ: loftFrontZ - 0.1,
       endX: halfX * 0.72,
       endY: 0,
-      endZ: loftFrontZ + rampLen + 1.8,
-      width: 2.25,
+      endZ: loftFrontZ + rampLen + Math.max(2.2, arenaSize * 0.04),
+      width: Math.max(2.4, Math.min(3.4, arenaSize * 0.036)),
       colorHex: 0x3dc7bf,
     },
   ];
 
   // Central Playmat Hub rug & miniature wooden train oval loop (cleanly inside ramps)
-  const rugRadius = Math.max(3.6, Math.min(5.0, Math.min(halfX, halfZ) * 0.25));
+  const rugRadius = Math.max(4.4, Math.min(9.5, Math.min(halfX, halfZ) * 0.24));
   const trainTrack: TrainTrackDef = {
-    radiusX: rugRadius + 0.95,
-    radiusZ: rugRadius + 0.72,
+    radiusX: rugRadius + Math.max(1.2, arenaSize * 0.02),
+    radiusZ: rugRadius + Math.max(0.9, arenaSize * 0.016),
     centerX: 0,
-    centerZ: 1.45,
+    centerZ: Math.max(1.8, arenaSize * 0.035),
   };
 
   // Zone 3 — Reading Nook Alcove (West Wing)
@@ -390,6 +403,98 @@ export function createWorldLayout(arenaSize: number): WorldLayout {
     hub: { minX: -halfX * 0.44, maxX: halfX * 0.44, minZ: loftFrontZ + 1.1, maxZ: halfZ * 0.36 },
   };
 
+  // Interactive physics surface zones (soap, carpet, magnet strip, puddles + extra hazards on huge maps)
+  const surfaceScale = Math.max(1.0, arenaSize / 48);
+  const surfaceZones: SurfaceZoneDef[] = [
+    {
+      id: 'soap_west',
+      kind: 'soap',
+      x: -halfX * 0.24,
+      z: loftFrontZ + rampLen + 1.6 * surfaceScale,
+      radiusX: 3.1 * Math.min(1.8, surfaceScale),
+      radiusZ: 2.3 * Math.min(1.8, surfaceScale),
+    },
+    {
+      id: 'carpet_nook',
+      kind: 'carpet',
+      x: -halfX * 0.66,
+      z: halfZ * 0.28,
+      radiusX: 3.8 * Math.min(1.9, surfaceScale),
+      radiusZ: 3.2 * Math.min(1.9, surfaceScale),
+    },
+    {
+      id: 'magnet_strip_hub',
+      kind: 'magnet_strip',
+      x: halfX * 0.24,
+      z: loftFrontZ + rampLen + 2.1 * surfaceScale,
+      radiusX: 1.7 * Math.min(1.7, surfaceScale),
+      radiusZ: 3.6 * Math.min(1.9, surfaceScale),
+    },
+    {
+      id: 'puddle_bay',
+      kind: 'puddle',
+      x: -halfX * 0.14,
+      z: halfZ * 0.74,
+      radiusX: 2.6 * Math.min(1.8, surfaceScale),
+      radiusZ: 1.9 * Math.min(1.8, surfaceScale),
+    },
+    {
+      id: 'puddle_east',
+      kind: 'puddle',
+      x: halfX * 0.42,
+      z: halfZ * 0.42,
+      radiusX: 2.3 * Math.min(1.8, surfaceScale),
+      radiusZ: 1.7 * Math.min(1.8, surfaceScale),
+    },
+  ];
+  if (arenaSize >= 86) {
+    surfaceZones.push(
+      {
+        id: 'soap_east_wing',
+        kind: 'soap',
+        x: halfX * 0.56,
+        z: halfZ * 0.14,
+        radiusX: 4.4,
+        radiusZ: 3.2,
+      },
+      {
+        id: 'soap_bay_drift',
+        kind: 'soap',
+        x: -halfX * 0.34,
+        z: halfZ * 0.68,
+        radiusX: 4.2,
+        radiusZ: 2.9,
+      }
+    );
+  }
+  if (arenaSize >= 104) {
+    surfaceZones.push(
+      {
+        id: 'soap_north_lane',
+        kind: 'soap',
+        x: 0,
+        z: loftFrontZ + rampLen + 10.5,
+        radiusX: 5.5,
+        radiusZ: 3.2,
+      },
+      {
+        id: 'soap_west_alcove',
+        kind: 'soap',
+        x: -halfX * 0.64,
+        z: halfZ * 0.62,
+        radiusX: 4.5,
+        radiusZ: 3.1,
+      }
+    );
+  }
+
+  // Centerpiece Boss Toy spawn cleanly centered on the Loft Play Table deck
+  const bossSpawn = {
+    x: 0,
+    y: loftHeight,
+    z: (loftFrontZ - halfZ) * 0.54,
+  };
+
   return {
     arenaSize,
     halfX,
@@ -402,6 +507,8 @@ export function createWorldLayout(arenaSize: number): WorldLayout {
     solids,
     fort,
     zones,
+    surfaceZones,
+    bossSpawn,
     trainTrack,
     rugRadius,
     windowBayXHalf: halfX * 0.42,
@@ -583,11 +690,67 @@ export function clampCameraToArena(
   return { x: cx, y: cy, z: cz };
 }
 
-export function computeStars(pct: number, targetPct: number, hintsUsed: number): number {
-  if (pct >= 0.995 || (pct >= targetPct && hintsUsed === 0)) return 3;
+export function computeStars(
+  pct: number,
+  targetPct: number,
+  hintsUsed: number,
+  elapsedSec?: number,
+  parTimeSec?: number
+): number {
+  const withinPar =
+    parTimeSec === undefined || elapsedSec === undefined || elapsedSec <= parTimeSec;
+  if (pct >= targetPct && hintsUsed === 0 && withinPar) return 3;
   if (pct >= targetPct) return 2;
   if (pct >= targetPct * 0.55) return 1;
   return 0;
+}
+
+/**
+ * Lightweight 2D Spatial Hash Grid for O(1) broad-phase nearby toy queries on giant 110×110 maps.
+ */
+export class SpatialGrid<T extends { pos: { x: number; z: number } }> {
+  private readonly cellSize: number;
+  private readonly buckets = new Map<string, T[]>();
+
+  constructor(cellSize = 8) {
+    this.cellSize = Math.max(2, cellSize);
+  }
+
+  private key(cx: number, cz: number): string {
+    return `${cx},${cz}`;
+  }
+
+  public clear(): void {
+    this.buckets.clear();
+  }
+
+  public insert(item: T): void {
+    const cx = Math.floor(item.pos.x / this.cellSize);
+    const cz = Math.floor(item.pos.z / this.cellSize);
+    const k = this.key(cx, cz);
+    let list = this.buckets.get(k);
+    if (!list) {
+      list = [];
+      this.buckets.set(k, list);
+    }
+    list.push(item);
+  }
+
+  public queryRadius(x: number, z: number, radius: number, out: T[] = []): T[] {
+    out.length = 0;
+    const minX = Math.floor((x - radius) / this.cellSize);
+    const maxX = Math.floor((x + radius) / this.cellSize);
+    const minZ = Math.floor((z - radius) / this.cellSize);
+    const maxZ = Math.floor((z + radius) / this.cellSize);
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cz = minZ; cz <= maxZ; cz++) {
+        const list = this.buckets.get(this.key(cx, cz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) out.push(list[i]);
+      }
+    }
+    return out;
+  }
 }
 
 export function formatStars(n: number): string {
@@ -704,4 +867,173 @@ export function sampleSlidePoint(slide: SlideDef, tRaw: number): { x: number; y:
   const z = slide.startZ + (slide.endZ - slide.startZ) * t;
   return { x, y, z };
 }
+
+export interface SurfacePhysicsSample {
+  kind: SurfaceZoneKind | 'floor' | 'rug' | 'sand' | 'butter';
+  friction: number;
+  chargeBoost: number;
+  magnetPull: number;
+  speedBoost: number;
+  audioSurface: 'wood' | 'rug' | 'soap' | 'sand' | 'tile' | 'water';
+}
+
+/**
+ * Evaluates floor physics properties at (x, z) taking stage theme and time-of-day into account.
+ */
+export function sampleSurfaceAt(
+  x: number,
+  z: number,
+  layout: WorldLayout,
+  stageId: StageId = 'playroom',
+  timeOfDay: TimeOfDayId = 'morning'
+): SurfacePhysicsSample {
+  const ground = sampleGround(x, z, layout);
+
+  // Stage base surface defaults
+  let baseAudio: SurfacePhysicsSample['audioSurface'] = 'wood';
+  if (stageId === 'blanket_fort') baseAudio = 'rug';
+  else if (stageId === 'kitchen_counter') baseAudio = 'tile';
+
+  if (ground.onLoft || ground.onRamp) {
+    return {
+      kind: 'floor',
+      friction: 1.0,
+      chargeBoost: 1.0,
+      magnetPull: 0,
+      speedBoost: 1.0,
+      audioSurface: stageId === 'kitchen_counter' ? 'tile' : 'wood',
+    };
+  }
+
+  // Stage-specific central zones
+  const distHub = Math.hypot(x - layout.trainTrack.centerX, z - layout.trainTrack.centerZ);
+  if (stageId === 'sandbox_patio' && distHub < layout.rugRadius + 1.4) {
+    return {
+      kind: 'sand',
+      friction: 1.18,
+      chargeBoost: 1.15,
+      magnetPull: 0,
+      speedBoost: 0.94,
+      audioSurface: 'sand',
+    };
+  }
+
+  if (stageId === 'kitchen_counter') {
+    // Slippery butter drift lanes flank the central hub
+    if (Math.abs(Math.abs(x) - layout.halfX * 0.24) < 1.9 && z > layout.loft.rect.maxZ + 2 && z < layout.fort.centerZ - 1.5) {
+      return {
+        kind: 'butter',
+        friction: 0.42,
+        chargeBoost: 1.0,
+        magnetPull: 0,
+        speedBoost: 1.24,
+        audioSurface: 'soap',
+      };
+    }
+  }
+
+  // Interactive floor patches
+  for (const sz of layout.surfaceZones) {
+    if (sz.kind === 'puddle' && timeOfDay !== 'rainy') continue;
+    const nx = (x - sz.x) / Math.max(0.1, sz.radiusX);
+    const nz = (z - sz.z) / Math.max(0.1, sz.radiusZ);
+    if (nx * nx + nz * nz <= 1.0) {
+      if (sz.kind === 'soap') {
+        return { kind: 'soap', friction: 0.36, chargeBoost: 1.0, magnetPull: 0, speedBoost: 1.15, audioSurface: 'soap' };
+      }
+      if (sz.kind === 'carpet') {
+        return { kind: 'carpet', friction: 1.22, chargeBoost: 1.65, magnetPull: 0, speedBoost: 0.98, audioSurface: 'rug' };
+      }
+      if (sz.kind === 'magnet_strip') {
+        return { kind: 'magnet_strip', friction: 1.0, chargeBoost: 1.15, magnetPull: 1.0, speedBoost: 1.04, audioSurface: 'tile' };
+      }
+      if (sz.kind === 'puddle') {
+        return { kind: 'puddle', friction: 0.52, chargeBoost: 1.0, magnetPull: 0, speedBoost: 1.08, audioSurface: 'water' };
+      }
+    }
+  }
+
+  // Central plush rug
+  if (Math.hypot(x, z - 0.6) < layout.rugRadius) {
+    return {
+      kind: 'rug',
+      friction: 1.12,
+      chargeBoost: 1.25,
+      magnetPull: 0,
+      speedBoost: 1.0,
+      audioSurface: 'rug',
+    };
+  }
+
+  return {
+    kind: 'floor',
+    friction: 1.0,
+    chargeBoost: 1.0,
+    magnetPull: 0,
+    speedBoost: 1.0,
+    audioSurface: baseAudio,
+  };
+}
+
+export interface DominoPoint {
+  x: number;
+  z: number;
+  yaw: number;
+}
+
+/**
+ * Generates a gentle S-curve chain of domino placements inside an open playroom lane.
+ */
+export function buildDominoLinePoints(
+  count: number,
+  startX: number,
+  startZ: number,
+  length: number,
+  amplitude = 1.4
+): DominoPoint[] {
+  const safeCount = Math.max(2, Math.floor(count));
+  const pts: DominoPoint[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const t = i / (safeCount - 1);
+    const x = startX + t * length;
+    const z = startZ + Math.sin(t * Math.PI * 2) * amplitude;
+    const dzdt = Math.cos(t * Math.PI * 2) * amplitude * Math.PI * 2;
+    const yaw = Math.atan2(dzdt, length);
+    pts.push({ x, z, yaw });
+  }
+  return pts;
+}
+
+/**
+ * Returns local 3D offsets for a classic triangular block pyramid.
+ */
+export function buildPyramidOffsets(layers: number, step = 0.56): Array<{ x: number; y: number; z: number }> {
+  const offsets: Array<{ x: number; y: number; z: number }> = [];
+  for (let row = 0; row < layers; row++) {
+    const count = layers - row;
+    const y = row * step;
+    const startX = -((count - 1) * step) / 2;
+    for (let i = 0; i < count; i++) {
+      offsets.push({ x: startX + i * step, y, z: 0 });
+    }
+  }
+  return offsets;
+}
+
+/**
+ * Returns local 3D offsets for a hollow stacking-cup tower.
+ */
+export function buildCupTowerOffsets(layers: number, stepX = 0.62, stepY = 0.54): Array<{ x: number; y: number; z: number }> {
+  const offsets: Array<{ x: number; y: number; z: number }> = [];
+  for (let row = 0; row < layers; row++) {
+    const count = layers - row;
+    const y = row * stepY;
+    const startX = -((count - 1) * stepX) / 2;
+    for (let i = 0; i < count; i++) {
+      offsets.push({ x: startX + i * stepX, y, z: 0 });
+    }
+  }
+  return offsets;
+}
+
 

@@ -1,19 +1,28 @@
 import {
   BALL_SKINS,
   MISSIONS_POOL,
+  MUTATORS,
+  PLAYER_BADGE_COLORS,
   ROLL_TRAILS,
+  SAVE_SCHEMA_VERSION,
+  STAGES,
   STICKER_ENTRIES,
   type BallSkinId,
   type GameModeId,
   type GhostSample,
   type MissionState,
+  type MutatorId,
   type RankGrade,
+  type SandboxItemDef,
   type SaveData,
+  type SeasonId,
+  type StageId,
+  type TimeOfDayPref,
   type TrailId,
 } from './config';
 
 /**
- * Deterministic seeded PRNG (Mulberry32) used for Daily 90s Time Attack & tests.
+ * Deterministic seeded PRNG (Mulberry32) used for Daily 90s Time Attack, challenge codes & tests.
  */
 export function createSeededRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -26,6 +35,15 @@ export function createSeededRng(seed: number): () => number {
   };
 }
 
+export function hashString(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 export function getDayKey(date = new Date()): string {
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, '0');
@@ -34,12 +52,7 @@ export function getDayKey(date = new Date()): string {
 }
 
 export function getDailySeed(dayKey = getDayKey()): number {
-  let h = 2166136261;
-  for (let i = 0; i < dayKey.length; i++) {
-    h ^= dayKey.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+  return hashString(dayKey);
 }
 
 export function pickDailyMissions(dayKey = getDayKey()): MissionState[] {
@@ -56,8 +69,9 @@ export function pickDailyMissions(dayKey = getDayKey()): MissionState[] {
 
 export function createDefaultSave(dayKey = getDayKey()): SaveData {
   return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
     records: {},
-    coins: 40, // Friendly starter coins so players can try a Prize Capsule quickly!
+    coins: 60,
     totalStars: 0,
     unlockedSkins: ['classic'],
     unlockedTrails: ['classic'],
@@ -73,13 +87,34 @@ export function createDefaultSave(dayKey = getDayKey()): SaveData {
     timeTrialGhost: [],
     timeTrialBestTime: null,
     capsulesOpened: 0,
+    unlockedStages: ['playroom'],
+    selectedStage: 'playroom',
+    campaignProgress: {},
+    seasonTheme: 'classic',
+    timeOfDayPref: 'auto',
+    activeMutator: 'none',
+    reducedShake: false,
+    hapticsEnabled: true,
+    hudScale: 1,
+    musicVolume: 0.45,
+    playerName: 'Roller',
+    playerBadgeColor: PLAYER_BADGE_COLORS[0],
+    sandboxItems: [],
   };
 }
 
-export function sumTotalStars(records: SaveData['records']): number {
+export function sumTotalStars(
+  records: SaveData['records'],
+  campaignProgress?: SaveData['campaignProgress']
+): number {
   let sum = 0;
   for (const r of Object.values(records)) {
     if (r && typeof r.stars === 'number') sum += r.stars;
+  }
+  if (campaignProgress) {
+    for (const c of Object.values(campaignProgress)) {
+      if (c && typeof c.stars === 'number') sum += c.stars;
+    }
   }
   return sum;
 }
@@ -88,7 +123,9 @@ export function normalizeSave(raw: Partial<SaveData> | null | undefined, dayKey 
   const base = createDefaultSave(dayKey);
   if (!raw || typeof raw !== 'object') return base;
   const records = raw.records && typeof raw.records === 'object' ? raw.records : {};
-  const totalStars = sumTotalStars(records);
+  const campaignProgress =
+    raw.campaignProgress && typeof raw.campaignProgress === 'object' ? raw.campaignProgress : {};
+  const totalStars = sumTotalStars(records, campaignProgress);
 
   const unlockedSkins = new Set<BallSkinId>(Array.isArray(raw.unlockedSkins) ? raw.unlockedSkins : ['classic']);
   unlockedSkins.add('classic');
@@ -102,12 +139,26 @@ export function normalizeSave(raw: Partial<SaveData> | null | undefined, dayKey 
     if (totalStars >= t.unlockStars) unlockedTrails.add(t.id);
   }
 
-  const missions =
-    raw.missionsDay === dayKey && Array.isArray(raw.missions) && raw.missions.length === 3
+  const unlockedStages = new Set<StageId>(Array.isArray(raw.unlockedStages) ? raw.unlockedStages : ['playroom']);
+  unlockedStages.add('playroom');
+  for (const st of STAGES) {
+    if (totalStars >= st.unlockStars) unlockedStages.add(st.id);
+  }
+
+  const validMissions =
+    raw.missionsDay === dayKey &&
+    Array.isArray(raw.missions) &&
+    raw.missions.length === 3 &&
+    raw.missions.every((m) => MISSIONS_POOL.some((d) => d.id === m.id))
       ? raw.missions
       : pickDailyMissions(dayKey);
 
+  const validSeasons: SeasonId[] = ['classic', 'winter', 'lantern', 'spooky'];
+  const validTod: TimeOfDayPref[] = ['auto', 'morning', 'golden', 'rainy', 'starlight'];
+  const validMut = MUTATORS.some((m) => m.id === raw.activeMutator) ? (raw.activeMutator as MutatorId) : 'none';
+
   return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
     records,
     coins: typeof raw.coins === 'number' && Number.isFinite(raw.coins) ? Math.max(0, Math.floor(raw.coins)) : base.coins,
     totalStars,
@@ -118,13 +169,31 @@ export function normalizeSave(raw: Partial<SaveData> | null | undefined, dayKey 
     discoveredToys: Array.isArray(raw.discoveredToys) ? Array.from(new Set(raw.discoveredToys)) : [],
     goldenToys: Array.isArray(raw.goldenToys) ? Array.from(new Set(raw.goldenToys)) : [],
     missionsDay: dayKey,
-    missions,
+    missions: validMissions,
     dailyBestTime: typeof raw.dailyBestTime === 'number' ? raw.dailyBestTime : null,
     tinyGiantBestTime: typeof raw.tinyGiantBestTime === 'number' ? raw.tinyGiantBestTime : null,
     endlessBestSize: typeof raw.endlessBestSize === 'number' ? raw.endlessBestSize : 0,
     timeTrialGhost: Array.isArray(raw.timeTrialGhost) ? raw.timeTrialGhost.slice(0, 480) : [],
     timeTrialBestTime: typeof raw.timeTrialBestTime === 'number' ? raw.timeTrialBestTime : null,
     capsulesOpened: typeof raw.capsulesOpened === 'number' ? raw.capsulesOpened : 0,
+    unlockedStages: Array.from(unlockedStages),
+    selectedStage: unlockedStages.has(raw.selectedStage as StageId) ? (raw.selectedStage as StageId) : 'playroom',
+    campaignProgress,
+    seasonTheme: validSeasons.includes(raw.seasonTheme as SeasonId) ? (raw.seasonTheme as SeasonId) : 'classic',
+    timeOfDayPref: validTod.includes(raw.timeOfDayPref as TimeOfDayPref) ? (raw.timeOfDayPref as TimeOfDayPref) : 'auto',
+    activeMutator: validMut,
+    reducedShake: Boolean(raw.reducedShake),
+    hapticsEnabled: raw.hapticsEnabled !== false,
+    hudScale: typeof raw.hudScale === 'number' ? Math.max(0.8, Math.min(1.25, raw.hudScale)) : 1,
+    musicVolume: typeof raw.musicVolume === 'number' ? Math.max(0, Math.min(1, raw.musicVolume)) : 0.45,
+    playerName:
+      typeof raw.playerName === 'string' && raw.playerName.trim().length > 0
+        ? raw.playerName.trim().slice(0, 14)
+        : 'Roller',
+    playerBadgeColor: PLAYER_BADGE_COLORS.includes(raw.playerBadgeColor ?? '')
+      ? (raw.playerBadgeColor as string)
+      : PLAYER_BADGE_COLORS[0],
+    sandboxItems: Array.isArray(raw.sandboxItems) ? raw.sandboxItems.slice(0, 40) : [],
   };
 }
 
@@ -167,9 +236,6 @@ export interface CapsuleReward {
   bonusCoins: number;
 }
 
-/**
- * Rolls a prize from the 3D Prize Capsule gacha, prioritizing locked cosmetics & rare Golden toys.
- */
 export function rollPrizeCapsule(save: SaveData, rng: () => number = Math.random): CapsuleReward {
   const lockedSkins = BALL_SKINS.filter((s) => !save.unlockedSkins.includes(s.id));
   const lockedTrails = ROLL_TRAILS.filter((t) => !save.unlockedTrails.includes(t.id));
@@ -208,9 +274,6 @@ export function rollPrizeCapsule(save: SaveData, rng: () => number = Math.random
   return pool[Math.floor(rng() * pool.length)]();
 }
 
-/**
- * Shortest-angle blending for camera yaw returning smoothly behind the player heading.
- */
 export function shortestAngleDelta(fromRad: number, toRad: number): number {
   let diff = (toRad - fromRad) % (Math.PI * 2);
   if (diff > Math.PI) diff -= Math.PI * 2;
@@ -223,9 +286,6 @@ export function blendYawToward(current: number, target: number, alpha: number): 
   return current + shortestAngleDelta(current, target) * clamped;
 }
 
-/**
- * Linearly interpolates a recorded Personal Best Ghost ball sample at time t.
- */
 export function sampleGhostAt(samples: GhostSample[], t: number): GhostSample | null {
   if (!samples || samples.length === 0) return null;
   if (t <= samples[0].t) return samples[0];
@@ -250,4 +310,99 @@ export function sampleGhostAt(samples: GhostSample[], t: number): GhostSample | 
     z: a.z + (b.z - a.z) * f,
     r: a.r + (b.r - a.r) * f,
   };
+}
+
+/* ================= SHAREABLE CHALLENGE & ROOM CODES ================= */
+export function generateRoomCode(rng: () => number = Math.random): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += chars[Math.floor(rng() * chars.length)];
+  }
+  return code;
+}
+
+export function encodeChallengeHash(opts: {
+  seed: string;
+  stage: StageId;
+  diffIdx: number;
+  mutator: MutatorId;
+}): string {
+  const clean = opts.seed.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) || 'PLAY42';
+  return `#seed=${clean}&s=${opts.stage}&d=${opts.diffIdx}&m=${opts.mutator}`;
+}
+
+export function decodeChallengeHash(hash: string): {
+  seed: string;
+  stage?: StageId;
+  diffIdx?: number;
+  mutator?: MutatorId;
+} | null {
+  if (!hash || !hash.includes('seed=')) return null;
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const seed = params.get('seed');
+  if (!seed) return null;
+  const stage = params.get('s') as StageId | null;
+  const diffRaw = params.get('d');
+  const mutRaw = params.get('m') as MutatorId | null;
+  return {
+    seed: seed.toUpperCase().slice(0, 12),
+    stage: stage && STAGES.some((s) => s.id === stage) ? stage : undefined,
+    diffIdx: diffRaw !== null && !Number.isNaN(Number(diffRaw)) ? Math.max(0, Math.min(4, Number(diffRaw))) : undefined,
+    mutator: mutRaw && MUTATORS.some((m) => m.id === mutRaw) ? mutRaw : undefined,
+  };
+}
+
+export function encodeSandboxCode(items: SandboxItemDef[]): string {
+  const compact = items.slice(0, 40).map((it) => [
+    it.kind[0],
+    Math.round(it.x * 10) / 10,
+    Math.round(it.y * 10) / 10,
+    Math.round(it.z * 10) / 10,
+    Math.round(it.rotY * 100) / 100,
+  ]);
+  const json = JSON.stringify(compact);
+  try {
+    return btoa(json).replace(/=+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function decodeSandboxCode(code: string): SandboxItemDef[] {
+  const kindMap: Record<string, SandboxItemDef['kind']> = {
+    s: 'spring',
+    r: 'ramp',
+    b: 'bumper',
+    m: 'magnet',
+    f: 'fountain',
+  };
+  try {
+    const clean = code.replace(/^#?room=/, '').trim();
+    const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded));
+    if (!Array.isArray(parsed)) return [];
+    const out: SandboxItemDef[] = [];
+    parsed.slice(0, 40).forEach((row, i) => {
+      if (!Array.isArray(row) || row.length < 4) return;
+      const kind = kindMap[String(row[0])];
+      if (!kind) return;
+      out.push({
+        id: `sb_${i}_${Date.now()}`,
+        kind,
+        x: Number(row[1]) || 0,
+        y: Number(row[2]) || 0,
+        z: Number(row[3]) || 0,
+        rotY: Number(row[4]) || 0,
+      });
+    });
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function spinMutatorWheel(rng: () => number = Math.random): MutatorId {
+  const pool = MUTATORS.filter((m) => m.id !== 'none');
+  return pool[Math.floor(rng() * pool.length)].id;
 }

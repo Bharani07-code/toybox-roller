@@ -27,6 +27,13 @@ export interface ProceduralTextures {
   skinLegoBump: THREE.CanvasTexture;
   skinDiscoMap: THREE.CanvasTexture;
   skinGalaxyMap: THREE.CanvasTexture;
+  // v4–v6 Stage & Surface textures
+  quiltFloorMap: THREE.CanvasTexture;
+  deckFloorMap: THREE.CanvasTexture;
+  kitchenTileMap: THREE.CanvasTexture;
+  soapPatchMap: THREE.CanvasTexture;
+  magnetStripMap: THREE.CanvasTexture;
+  nightSkyMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -58,7 +65,6 @@ function finalizeTex(
   return tex;
 }
 
-// Fast deterministic PRNG so textures look cohesive every load
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -78,7 +84,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     return t;
   };
 
-  // 1. Honey wood-grain planks with beveled seams (albedo + bump + roughness)
+  // 1. Honey wood-grain planks
   const [wfC, wfCtx] = makeCanvas(512, 512);
   const [wbC, wbCtx] = makeCanvas(512, 512);
   const [wrC, wrCtx] = makeCanvas(512, 512);
@@ -104,12 +110,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       wfCtx.fillStyle = tone;
       wfCtx.fillRect(x0, y0, 256, plankH);
 
-      // Subtle roughness variation per plank
       const rVal = 165 + Math.floor(rngW() * 38);
       wrCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
       wrCtx.fillRect(x0, y0, 256, plankH);
 
-      // Delicate flowing wood grain lines
       wfCtx.save();
       wfCtx.beginPath();
       wfCtx.rect(x0, y0, 256, plankH);
@@ -121,16 +125,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
         wfCtx.lineWidth = 1.2 + rngW() * 1.9;
         wfCtx.beginPath();
         wfCtx.moveTo(x0 - 8, gy);
-        wfCtx.bezierCurveTo(
-          x0 + 80,
-          gy + (rngW() - 0.5) * 6,
-          x0 + 170,
-          gy + (rngW() - 0.5) * 6,
-          x0 + 264,
-          gy
-        );
+        wfCtx.bezierCurveTo(x0 + 80, gy + (rngW() - 0.5) * 6, x0 + 170, gy + (rngW() - 0.5) * 6, x0 + 264, gy);
         wfCtx.stroke();
-
         wbCtx.strokeStyle = `rgba(95, 95, 95, ${alpha * 1.6})`;
         wbCtx.lineWidth = 1.2;
         wbCtx.beginPath();
@@ -140,7 +136,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       }
       wfCtx.restore();
 
-      // Vertical beveled joint seam
       wfCtx.fillStyle = 'rgba(92, 54, 22, 0.45)';
       wfCtx.fillRect(x0, y0, 2.5, plankH);
       wfCtx.fillStyle = 'rgba(255, 232, 188, 0.25)';
@@ -150,8 +145,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       wrCtx.fillStyle = '#f2f2f2';
       wrCtx.fillRect(x0, y0, 3, plankH);
     }
-
-    // Horizontal beveled seam
     wfCtx.fillStyle = 'rgba(88, 50, 18, 0.48)';
     wfCtx.fillRect(0, y0, 512, 2.5);
     wfCtx.fillStyle = 'rgba(255, 232, 188, 0.28)';
@@ -166,22 +159,19 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const woodFloorBump = track(finalizeTex(wbC, false, aniso, 5, 4));
   const woodFloorRough = track(finalizeTex(wrC, false, aniso, 5, 4));
 
-  // Warm honey-birch loft table surface (distinct from lower planks)
   const [lwC, lwCtx] = makeCanvas(256, 256);
   lwCtx.drawImage(wfC, 0, 0, 256, 256);
   lwCtx.fillStyle = 'rgba(235, 198, 138, 0.28)';
   lwCtx.fillRect(0, 0, 256, 256);
   const loftWoodMap = track(finalizeTex(lwC, true, aniso, 3, 2));
 
-  // 2. Layered stitched circular playmat rug texture (richer woven concentric fabric)
+  // 2. Stitched circular playmat rug
   const [rugC, rugCtx] = makeCanvas(512, 512);
   const [rugBC, rugBCtx] = makeCanvas(512, 512);
   rugCtx.fillStyle = '#ec6ea3';
   rugCtx.fillRect(0, 0, 512, 512);
   rugBCtx.fillStyle = '#909090';
   rugBCtx.fillRect(0, 0, 512, 512);
-
-  // Fine woven crosshatch
   for (let i = 0; i < 512; i += 4) {
     rugCtx.fillStyle = i % 8 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(110,30,65,0.08)';
     rugCtx.fillRect(0, i, 512, 2);
@@ -193,7 +183,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const cx = 256;
   const cy = 256;
-  // Concentric rich playmat rings
   const ringDefs: Array<[number, string]> = [
     [248, '#d95b91'],
     [232, '#f282b2'],
@@ -209,7 +198,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     rugCtx.fillStyle = col;
     rugCtx.fill();
   }
-  // Dashed stitching loops
   const drawStitch = (r: number, color: string, lw = 4) => {
     rugCtx.save();
     rugCtx.strokeStyle = color;
@@ -224,8 +212,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   drawStitch(198, '#d95b91', 3.5);
   drawStitch(138, '#e39622', 3.5);
   drawStitch(68, '#2d82b5', 3.5);
-
-  // Crisp compass star motif in center
   rugCtx.save();
   rugCtx.translate(cx, cy);
   rugCtx.fillStyle = '#f5b82e';
@@ -243,7 +229,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const rugMap = track(finalizeTex(rugC, true, aniso, 1, 1, false));
   const rugBump = track(finalizeTex(rugBC, false, aniso, 3, 3, true));
 
-  // Reading nook woven lavender/cream rug
+  // Reading nook rug
   const [nrC, nrCtx] = makeCanvas(256, 256);
   nrCtx.fillStyle = '#efe5fa';
   nrCtx.fillRect(0, 0, 256, 256);
@@ -261,7 +247,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   nrCtx.strokeRect(24, 24, 208, 208);
   const nookRugMap = track(finalizeTex(nrC, true, aniso, 1, 1, false));
 
-  // 3. Matte painted wood bump (subtle organic brush grain)
+  // 3. Painted wood bump
   const [pwC, pwCtx] = makeCanvas(256, 256);
   const rngP = mulberry32(2088);
   pwCtx.fillStyle = '#808080';
@@ -273,7 +259,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const paintedWoodBump = track(finalizeTex(pwC, false, aniso, 2, 2));
 
-  // 4. Soft felt / plush fabric texture (teddy bears & beanbags)
+  // 4. Soft felt texture
   const [fC, fCtx] = makeCanvas(256, 256);
   const [fbC, fbCtx] = makeCanvas(256, 256);
   const rngF = mulberry32(3141);
@@ -293,7 +279,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     fCtx.moveTo(x, y);
     fCtx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
     fCtx.stroke();
-
     const bv = 95 + Math.floor(rngF() * 85);
     fbCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
     fbCtx.beginPath();
@@ -304,7 +289,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const feltMap = track(finalizeTex(fC, true, aniso, 2, 2));
   const feltBump = track(finalizeTex(fbC, false, aniso, 2, 2));
 
-  // 5. Corrugated cardboard texture (fort bricks)
+  // 5. Cardboard texture
   const [cbC, cbCtx] = makeCanvas(256, 256);
   const [cbbC, cbbCtx] = makeCanvas(256, 256);
   cbCtx.fillStyle = '#d2a670';
@@ -320,13 +305,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   cbCtx.strokeStyle = 'rgba(105,65,28,0.35)';
   cbCtx.lineWidth = 6;
   cbCtx.strokeRect(3, 3, 250, 250);
-  // Subtle kraft tape strip
   cbCtx.fillStyle = 'rgba(244, 224, 182, 0.48)';
   cbCtx.fillRect(0, 114, 256, 28);
   const cardboardMap = track(finalizeTex(cbC, true, aniso, 1, 1, false));
   const cardboardBump = track(finalizeTex(cbbC, false, aniso, 2, 2));
 
-  // 6. Wooden Ruler Ramp texture with crisp painted cm ticks
+  // 6. Ruler Ramp
   const [rlC, rlCtx] = makeCanvas(256, 512);
   rlCtx.fillStyle = '#e0ab48';
   rlCtx.fillRect(0, 0, 256, 512);
@@ -334,11 +318,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     rlCtx.fillStyle = i % 2 === 0 ? 'rgba(135,80,22,0.1)' : 'rgba(255,240,195,0.08)';
     rlCtx.fillRect(i * 6.4, 0, 3, 512);
   }
-  // Ruler border trim
   rlCtx.fillStyle = '#b97b24';
   rlCtx.fillRect(0, 0, 14, 512);
   rlCtx.fillRect(242, 0, 14, 512);
-  // Tick marks along both edges
   rlCtx.fillStyle = '#2d2015';
   for (let y = 16; y < 504; y += 16) {
     const isMajor = (y / 16) % 4 === 0;
@@ -352,7 +334,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       rlCtx.fillStyle = '#2d2015';
     }
   }
-  // Guiding chevron stripe pointing up the ramp
   rlCtx.strokeStyle = 'rgba(255, 250, 232, 0.72)';
   rlCtx.lineWidth = 8;
   for (let y = 120; y < 440; y += 110) {
@@ -364,25 +345,22 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const rulerRampMap = track(finalizeTex(rlC, true, aniso, 1, 1, false));
 
-  // 7. Picture-Book Ramp cover texture (rich storybook blue, coral spine & pastel hills)
+  // 7. Book Ramp
   const [bkC, bkCtx] = makeCanvas(256, 512);
   const bgGrad = bkCtx.createLinearGradient(0, 0, 0, 512);
   bgGrad.addColorStop(0, '#3a8fd1');
   bgGrad.addColorStop(1, '#68b4eb');
   bkCtx.fillStyle = bgGrad;
   bkCtx.fillRect(0, 0, 256, 512);
-  // Spine border
   bkCtx.fillStyle = '#e55454';
   bkCtx.fillRect(0, 0, 30, 512);
   bkCtx.fillStyle = '#f5c23d';
   bkCtx.fillRect(30, 0, 10, 512);
-  // Cream label frame
   bkCtx.fillStyle = '#f9efe0';
   bkCtx.fillRect(58, 86, 152, 220);
   bkCtx.strokeStyle = '#e55454';
   bkCtx.lineWidth = 7;
   bkCtx.strokeRect(58, 86, 152, 220);
-  // Decorative painted sun & hills inside cover illustration
   bkCtx.fillStyle = '#f5ba29';
   bkCtx.beginPath();
   bkCtx.arc(134, 165, 32, 0, Math.PI * 2);
@@ -392,7 +370,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   bkCtx.arc(96, 290, 56, Math.PI, 0);
   bkCtx.arc(178, 295, 62, Math.PI, 0);
   bkCtx.fill();
-  // Upward chevrons
   bkCtx.strokeStyle = 'rgba(255,255,255,0.82)';
   bkCtx.lineWidth = 8;
   for (let y = 370; y <= 460; y += 64) {
@@ -404,7 +381,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const bookRampMap = track(finalizeTex(bkC, true, aniso, 1, 1, false));
 
-  // 8. Craft Desk art mat (grid cutting mat with pastel paint splashes)
+  // 8. Craft Desk art mat
   const [amC, amCtx] = makeCanvas(256, 256);
   amCtx.fillStyle = '#9fdcd2';
   amCtx.fillRect(0, 0, 256, 256);
@@ -421,12 +398,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   amCtx.strokeStyle = '#27a39b';
   amCtx.lineWidth = 8;
   amCtx.strokeRect(4, 4, 248, 248);
-  const splashes: Array<[number, number, number, string]> = [
+  for (const [sx, sy, sr, col] of [
     [68, 82, 24, 'rgba(235, 84, 84, 0.72)'],
     [184, 152, 28, 'rgba(245, 194, 44, 0.76)'],
     [118, 194, 20, 'rgba(135, 75, 210, 0.62)'],
-  ];
-  for (const [sx, sy, sr, col] of splashes) {
+  ] as Array<[number, number, number, string]>) {
     amCtx.fillStyle = col;
     amCtx.beginPath();
     amCtx.arc(sx, sy, sr, 0, Math.PI * 2);
@@ -434,7 +410,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const artMatMap = track(finalizeTex(amC, true, aniso, 1, 1, false));
 
-  // 9. Soft radial contact shadow disc
+  // 9. Contact shadow
   const [csC, csCtx] = makeCanvas(128, 128);
   const csG = csCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
   csG.addColorStop(0, 'rgba(38, 28, 22, 0.74)');
@@ -444,7 +420,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   csCtx.fillRect(0, 0, 128, 128);
   const contactShadowMap = track(finalizeTex(csC, false, 1, 1, 1, false));
 
-  // 10. Painted golden sunbeam pool on floor
+  // 10. Sunbeam pool
   const [sbC, sbCtx] = makeCanvas(256, 256);
   const sbG = sbCtx.createLinearGradient(0, 0, 0, 256);
   sbG.addColorStop(0, 'rgba(255, 228, 148, 0.45)');
@@ -459,7 +435,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   sbCtx.globalCompositeOperation = 'source-over';
   const sunbeamFloorMap = track(finalizeTex(sbC, true, aniso, 1, 1, false));
 
-  // 11. Soft circular particle sprite (dust motes, puffs, combo sparks)
+  // 11. Particle soft sprite
   const [ptC, ptCtx] = makeCanvas(64, 64);
   const ptG = ptCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
   ptG.addColorStop(0, 'rgba(255,255,255,1)');
@@ -469,7 +445,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   ptCtx.fillRect(0, 0, 64, 64);
   const particleSoftMap = track(finalizeTex(ptC, true, 1, 1, 1, false));
 
-  // 12. Subtle warm cream striped playroom wallpaper
+  // 12. Wall wallpaper
   const [wwC, wwCtx] = makeCanvas(256, 256);
   wwCtx.fillStyle = '#f6e7c9';
   wwCtx.fillRect(0, 0, 256, 256);
@@ -479,7 +455,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const wallWainscotMap = track(finalizeTex(wwC, true, aniso, 6, 1));
 
-  // 13. Cheerful sunlit sky & soft clouds seen through the bay window
+  // 13. Sky pane
   const [skC, skCtx] = makeCanvas(256, 256);
   const skyG = skCtx.createLinearGradient(0, 0, 0, 256);
   skyG.addColorStop(0, '#7cc6f5');
@@ -487,7 +463,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   skyG.addColorStop(1, '#fff4cf');
   skCtx.fillStyle = skyG;
   skCtx.fillRect(0, 0, 256, 256);
-  // Soft puffy clouds
   skCtx.fillStyle = 'rgba(255,255,255,0.88)';
   const cloud = (x: number, y: number, r: number) => {
     skCtx.beginPath();
@@ -500,7 +475,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   cloud(186, 98, 24);
   const windowSkyMap = track(finalizeTex(skC, true, 1, 1, 1, false));
 
-  // 14. Ball Skin: Soccer Ball hex/pentagon panels
+  // 14–18. Ball Skins
   const [socC, socCtx] = makeCanvas(512, 256);
   socCtx.fillStyle = '#faf8f2';
   socCtx.fillRect(0, 0, 512, 256);
@@ -522,14 +497,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   };
   for (let gx = 0; gx < 6; gx++) {
     for (let gy = 0; gy < 3; gy++) {
-      const px = gx * 86 + (gy % 2) * 43 + 12;
-      const py = gy * 86 + 38;
-      drawPoly(px, py, 24);
+      drawPoly(gx * 86 + (gy % 2) * 43 + 12, gy * 86 + 38, 24);
     }
   }
   const skinSoccerMap = track(finalizeTex(socC, true, aniso, 1, 1, true));
 
-  // 15. Ball Skin: Candy Swirl peppermint stripes
   const [cndC, cndCtx] = makeCanvas(512, 256);
   cndCtx.fillStyle = '#fff8fb';
   cndCtx.fillRect(0, 0, 512, 256);
@@ -546,7 +518,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const skinCandyMap = track(finalizeTex(cndC, true, aniso, 1, 1, true));
 
-  // 16. Ball Skin: Toy Brick Stud grid (albedo + bump)
   const [lgC, lgCtx] = makeCanvas(256, 256);
   const [lgBC, lgBCtx] = makeCanvas(256, 256);
   lgCtx.fillStyle = '#f5c227';
@@ -566,7 +537,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       lgCtx.strokeStyle = 'rgba(0,0,0,0.22)';
       lgCtx.lineWidth = 3;
       lgCtx.stroke();
-
       lgBCtx.beginPath();
       lgBCtx.arc(px, py, 16, 0, Math.PI * 2);
       lgBCtx.fillStyle = '#f5f5f5';
@@ -576,14 +546,17 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const skinLegoMap = track(finalizeTex(lgC, true, aniso, 2, 1, true));
   const skinLegoBump = track(finalizeTex(lgBC, false, aniso, 2, 1, true));
 
-  // 17. Ball Skin: Disco Mirror mosaic tiles
   const [dsC, dsCtx] = makeCanvas(256, 256);
   const rngD = mulberry32(8899);
   for (let y = 0; y < 256; y += 16) {
     for (let x = 0; x < 256; x += 16) {
       const b = 185 + Math.floor(rngD() * 68);
-      const tint = rngD() > 0.72 ? `rgb(${b}, ${Math.min(255, b + 15)}, 255)` : rngD() > 0.55 ? `rgb(255, ${b}, 235)` : `rgb(${b},${b},${b + 8})`;
-      dsCtx.fillStyle = tint;
+      dsCtx.fillStyle =
+        rngD() > 0.72
+          ? `rgb(${b}, ${Math.min(255, b + 15)}, 255)`
+          : rngD() > 0.55
+            ? `rgb(255, ${b}, 235)`
+            : `rgb(${b},${b},${b + 8})`;
       dsCtx.fillRect(x + 1, y + 1, 14, 14);
       dsCtx.strokeStyle = '#5f6c82';
       dsCtx.lineWidth = 1.5;
@@ -592,7 +565,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const skinDiscoMap = track(finalizeTex(dsC, true, aniso, 2, 1, true));
 
-  // 18. Ball Skin: Galaxy Marble nebula swirl
   const [gxC, gxCtx] = makeCanvas(512, 256);
   const gxGrad = gxCtx.createLinearGradient(0, 0, 512, 256);
   gxGrad.addColorStop(0, '#1e1b4b');
@@ -611,12 +583,120 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   for (let i = 0; i < 240; i++) {
     gxCtx.fillStyle = `rgba(255, 250, 220, ${0.45 + rngG() * 0.55})`;
-    const r = rngG() > 0.9 ? 2.6 : 1.3;
     gxCtx.beginPath();
-    gxCtx.arc(rngG() * 512, rngG() * 256, r, 0, Math.PI * 2);
+    gxCtx.arc(rngG() * 512, rngG() * 256, rngG() > 0.9 ? 2.6 : 1.3, 0, Math.PI * 2);
     gxCtx.fill();
   }
   const skinGalaxyMap = track(finalizeTex(gxC, true, aniso, 1, 1, true));
+
+  // 19. Stage 2 — Bedtime Blanket Fort quilted patchwork carpet
+  const [qtC, qtCtx] = makeCanvas(256, 256);
+  const qCols = ['#3d4470', '#584b86', '#46528f', '#6b5399'];
+  for (let gx = 0; gx < 4; gx++) {
+    for (let gy = 0; gy < 4; gy++) {
+      qtCtx.fillStyle = qCols[(gx + gy * 2) % qCols.length];
+      qtCtx.fillRect(gx * 64, gy * 64, 64, 64);
+      qtCtx.strokeStyle = 'rgba(255, 238, 190, 0.28)';
+      qtCtx.lineWidth = 2;
+      qtCtx.setLineDash([6, 5]);
+      qtCtx.strokeRect(gx * 64 + 4, gy * 64 + 4, 56, 56);
+      if ((gx + gy) % 2 === 0) {
+        qtCtx.fillStyle = 'rgba(255, 228, 130, 0.45)';
+        qtCtx.beginPath();
+        qtCtx.arc(gx * 64 + 32, gy * 64 + 32, 6, 0, Math.PI * 2);
+        qtCtx.fill();
+      }
+    }
+  }
+  const quiltFloorMap = track(finalizeTex(qtC, true, aniso, 5, 4));
+
+  // 20. Stage 3 — Backyard patio wooden deck planks
+  const [dkC, dkCtx] = makeCanvas(256, 256);
+  const dkTones = ['#c79763', '#bd8b57', '#d1a371', '#b3814e'];
+  for (let r = 0; r < 8; r++) {
+    dkCtx.fillStyle = dkTones[r % dkTones.length];
+    dkCtx.fillRect(0, r * 32, 256, 30);
+    dkCtx.fillStyle = 'rgba(72, 42, 18, 0.55)';
+    dkCtx.fillRect(0, r * 32 + 30, 256, 2);
+    dkCtx.fillStyle = 'rgba(255,235,205,0.16)';
+    dkCtx.fillRect(0, r * 32 + 4, 256, 4);
+  }
+  const deckFloorMap = track(finalizeTex(dkC, true, aniso, 6, 5));
+
+  // 21. Stage 4 — Giant Kitchen Counter glossy checkered tiles
+  const [ktC, ktCtx] = makeCanvas(256, 256);
+  for (let gx = 0; gx < 4; gx++) {
+    for (let gy = 0; gy < 4; gy++) {
+      const light = (gx + gy) % 2 === 0;
+      ktCtx.fillStyle = light ? '#faf5eb' : '#d5e6eb';
+      ktCtx.fillRect(gx * 64, gy * 64, 64, 64);
+      ktCtx.strokeStyle = 'rgba(130, 145, 155, 0.35)';
+      ktCtx.lineWidth = 2;
+      ktCtx.strokeRect(gx * 64, gy * 64, 64, 64);
+    }
+  }
+  const kitchenTileMap = track(finalizeTex(ktC, true, aniso, 6, 5));
+
+  // 22. Interactive Soap Bubble foam patch
+  const [spC, spCtx] = makeCanvas(256, 256);
+  const spG = spCtx.createRadialGradient(128, 128, 20, 128, 128, 124);
+  spG.addColorStop(0, 'rgba(190, 244, 255, 0.85)');
+  spG.addColorStop(0.7, 'rgba(128, 224, 255, 0.55)');
+  spG.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  spCtx.fillStyle = spG;
+  spCtx.fillRect(0, 0, 256, 256);
+  const rngS = mulberry32(4242);
+  for (let i = 0; i < 42; i++) {
+    const a = rngS() * Math.PI * 2;
+    const rad = rngS() * 98;
+    const br = 6 + rngS() * 16;
+    spCtx.beginPath();
+    spCtx.arc(128 + Math.cos(a) * rad, 128 + Math.sin(a) * rad, br, 0, Math.PI * 2);
+    spCtx.fillStyle = 'rgba(255,255,255,0.45)';
+    spCtx.fill();
+    spCtx.strokeStyle = 'rgba(255,255,255,0.8)';
+    spCtx.lineWidth = 2;
+    spCtx.stroke();
+  }
+  const soapPatchMap = track(finalizeTex(spC, true, aniso, 1, 1, false));
+
+  // 23. Glowing magnetic floor strip
+  const [mgC, mgCtx] = makeCanvas(256, 64);
+  mgCtx.fillStyle = '#334155';
+  mgCtx.fillRect(0, 0, 256, 64);
+  for (let x = -32; x < 288; x += 32) {
+    mgCtx.fillStyle = x % 64 === 0 ? '#4da8e0' : '#e63946';
+    mgCtx.beginPath();
+    mgCtx.moveTo(x, 0);
+    mgCtx.lineTo(x + 16, 0);
+    mgCtx.lineTo(x + 36, 32);
+    mgCtx.lineTo(x + 16, 64);
+    mgCtx.lineTo(x, 64);
+    mgCtx.lineTo(x + 20, 32);
+    mgCtx.closePath();
+    mgCtx.fill();
+  }
+  const magnetStripMap = track(finalizeTex(mgC, true, aniso, 3, 1, true));
+
+  // 24. Twilight / Starlight night sky pane
+  const [nsC, nsCtx] = makeCanvas(256, 256);
+  const nsG = nsCtx.createLinearGradient(0, 0, 0, 256);
+  nsG.addColorStop(0, '#0f172a');
+  nsG.addColorStop(0.65, '#1e2b58');
+  nsG.addColorStop(1, '#3b3770');
+  nsCtx.fillStyle = nsG;
+  nsCtx.fillRect(0, 0, 256, 256);
+  nsCtx.fillStyle = '#fff6c2';
+  nsCtx.beginPath();
+  nsCtx.arc(192, 68, 22, 0, Math.PI * 2);
+  nsCtx.fill();
+  for (let i = 0; i < 65; i++) {
+    nsCtx.fillStyle = `rgba(255, 250, 220, ${0.4 + rngG() * 0.6})`;
+    nsCtx.beginPath();
+    nsCtx.arc(rngG() * 256, rngG() * 220, rngG() > 0.85 ? 2.4 : 1.2, 0, Math.PI * 2);
+    nsCtx.fill();
+  }
+  const nightSkyMap = track(finalizeTex(nsC, true, 1, 1, 1, false));
 
   return {
     woodFloorMap,
@@ -645,6 +725,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     skinLegoBump,
     skinDiscoMap,
     skinGalaxyMap,
+    quiltFloorMap,
+    deckFloorMap,
+    kitchenTileMap,
+    soapPatchMap,
+    magnetStripMap,
+    nightSkyMap,
     dispose: () => {
       created.forEach((t) => t.dispose());
     },

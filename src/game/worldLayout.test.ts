@@ -87,11 +87,56 @@ test('pickZoneSpawn always places toys inside valid bounds and on matching groun
 });
 
 test('star rating and time formatting work accurately', () => {
-  assert.equal(computeStars(0.92, 0.9, 0), 3);
+  assert.equal(computeStars(0.92, 0.9, 0, 100, 120), 3);
+  assert.equal(computeStars(0.92, 0.9, 0, 145, 120), 2);
   assert.equal(computeStars(0.92, 0.9, 2), 2);
-  assert.equal(computeStars(1.0, 0.9, 3), 3);
+  assert.equal(computeStars(1.0, 0.9, 3), 2);
   assert.equal(computeStars(0.55, 0.9, 1), 1);
   assert.equal(computeStars(0.2, 0.9, 0), 0);
   assert.equal(formatTime(0), '0:00');
   assert.equal(formatTime(125.9), '2:05');
 });
+
+test('expanded difficulty presets scale monotonically from 52 to 110 with valid hazards', () => {
+  assert.deepEqual(
+    DIFFICULTIES.map((d) => d.arenaSize),
+    [52, 64, 76, 90, 110]
+  );
+  assert.deepEqual(
+    DIFFICULTIES.map((d) => d.bumperCount),
+    [4, 8, 12, 18, 24]
+  );
+  assert.equal(DIFFICULTIES[4].bossRequired, true);
+  assert.equal(DIFFICULTIES[4].targetPct, 0.99);
+});
+
+test('surface zones and destructible prop layouts generate valid physics data', async () => {
+  const { sampleSurfaceAt, buildDominoLinePoints, buildPyramidOffsets, buildCupTowerOffsets, SpatialGrid } =
+    await import('./worldLayout');
+  const layout = createWorldLayout(110);
+  assert.ok(layout.surfaceZones.length >= 7);
+  assert.ok(layout.wallHeight >= 14);
+  const soapZone = layout.surfaceZones.find((z) => z.kind === 'soap');
+  assert.ok(soapZone);
+  const soapSample = sampleSurfaceAt(soapZone.x, soapZone.z, layout, 'playroom', 'morning');
+  assert.equal(soapSample.kind, 'soap');
+  assert.ok(soapSample.friction < 0.7);
+
+  const dominoes = buildDominoLinePoints(8, 0, 0, 7.0, 1.0);
+  assert.equal(dominoes.length, 8);
+  assert.ok(Math.abs(dominoes[7].x - dominoes[0].x - 7.0) < 0.001);
+
+  const pyramid = buildPyramidOffsets(3, 0.6);
+  assert.equal(pyramid.length, 6); // 3 + 2 + 1
+  const cups = buildCupTowerOffsets(3, 0.5, 0.45);
+  assert.equal(cups.length, 6); // 3 + 2 + 1
+
+  const grid = new SpatialGrid<{ id: string; pos: { x: number; z: number } }>(8);
+  grid.insert({ id: 'near', pos: { x: 2, z: 3 } });
+  grid.insert({ id: 'far', pos: { x: 48, z: -45 } });
+  const hits = grid.queryRadius(0, 0, 6);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].id, 'near');
+});
+
+
