@@ -1,333 +1,469 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Aperture,
-  ArrowRight,
-  BookOpen,
-  Camera,
-  CheckCircle2,
-  Coins,
+  Bell,
+  Calendar,
   Copy,
-  Dices,
-  Download,
-  Flag,
   Flame,
-  Gift,
-  Home,
+  Hand,
+  KeyRound,
   Lightbulb,
-  Magnet,
-  Map as MapIcon,
-  Palette,
-  Pause,
+  Lock,
+  Menu,
+  Paintbrush,
   Play,
-  RotateCcw,
-  SlidersHorizontal,
+  Radio,
+  Shuffle,
+  Sparkles,
   Star,
-  Users,
   Video,
-  Volume2,
-  VolumeX,
-  Wrench,
+  X,
   Zap,
 } from 'lucide-react';
-import {
-  BALL_FORM_META,
-  DIFFICULTIES,
-  EMOTES,
-  GAME_MODES,
-  MISSIONS_POOL,
-  MUTATORS,
-  SANDBOX_ITEMS,
-  STAGES,
-  ZONE_META,
-  type GameModeId,
-  type SaveData,
-  type ZoneId,
-} from './game/config';
-import { ToyboxEngine, type HudSnapshot } from './game/engine';
-import { createDefaultSave, decodeChallengeHash } from './game/progression';
-import { formatStars, formatTime } from './game/worldLayout';
-import { TitleEmblem } from './components/TitleEmblem';
 import { KbtIntroSplash } from './components/KbtIntroSplash';
-import { StickerBookModal } from './components/StickerBookModal';
-import { CapsuleModal } from './components/CapsuleModal';
-import { CustomizeModal } from './components/CustomizeModal';
-import { PhotoModeOverlay } from './components/PhotoModeOverlay';
-import { MultiplayerModal } from './components/MultiplayerModal';
-import { CampaignModal } from './components/CampaignModal';
-import { MutatorWheelModal } from './components/MutatorWheelModal';
-import { SettingsModal } from './components/SettingsModal';
-import { StageSelectModal } from './components/StageSelectModal';
+import { TitleEmblem } from './components/TitleEmblem';
+import { MazePauseModal } from './components/MazePauseModal';
+import { MazeVictoryModal } from './components/MazeVictoryModal';
+import {
+  CHALK_MARKERS,
+  formatMazeTime,
+  KEY_COLORS,
+  loadMazeSave,
+  MAZE_MAPS,
+  MAZE_TOOLTIP_COPY,
+  MAX_MAZE_HINTS,
+  persistMazeSave,
+  type MazeCameraMode,
+  type MazeSaveData,
+  type MazeTextureTheme,
+  type MazeTipId,
+} from './game/mazeConfig';
+import {
+  dailyMapIndexFromDateKey,
+  dailySeedFromDateKey,
+  formatDateKey,
+  formatShareCode,
+  parseShareCode,
+  updateDailyStreak,
+  type MazeRank,
+} from './game/mazeNextGen';
+import { MazeGameEngine, type MazeHudSnapshot } from './game/mazeEngine';
 
-const INITIAL_HUD: HudSnapshot = {
-  phase: 'title',
-  mode: 'classic',
-  diffIdx: 1,
-  tier: 1,
-  collectedGoal: 0,
-  totalGoal: 0,
-  totalRolled: 0,
-  targetPct: DIFFICULTIES[1].targetPct,
-  elapsed: 0,
-  timeRemaining: null,
-  hintsLeft: 3,
-  combo: 0,
-  maxCombo: 0,
-  feverPct: 0,
-  feverActive: false,
-  magnetRemaining: 0,
-  dashCharge: 0,
-  overflowActive: false,
-  camShort: 'Classic',
-  muted: false,
-  zoneId: 'hub',
-  fortSmashed: false,
-  topActive: false,
-  radiusMeters: 1.1,
-  victoryStars: 0,
-  victoryPct: 0,
-  victoryRank: 'B',
-  coinsEarned: 0,
-  failedTimeout: false,
-  stageId: 'playroom',
-  seasonId: 'classic',
-  timeOfDay: 'morning',
-  mutatorId: 'none',
-  campaignLevel: null,
-  bossName: 'Giant Wooden Tower',
-  bossHp: 3,
-  bossMaxHp: 3,
-  bossActive: false,
-  activeForm: 'none',
-  formRemaining: 0,
-  formChargeType: null,
-  formChargeCount: 0,
-  photoMode: false,
-  recording: false,
-  clipReady: false,
-  brawlP1Score: 0,
-  brawlP2Score: 0,
-  brawlP1Tier: 1,
-  brawlP2Tier: 1,
-  brawlWinner: null,
-  onlineActive: false,
-  onlineMode: 'royale',
-  onlineCode: '',
-  onlineStatus: '',
-  onlinePlayers: [],
-  onlineLeaderboard: [],
-  sandboxSelectedKind: 'spring',
-  sandboxCount: 0,
-  hudScale: 1,
-  reducedShake: false,
-  musicVolume: 0.35,
-  hapticsEnabled: true,
-};
-
-type TitleModal =
-  | 'none'
-  | 'stickers'
-  | 'capsule'
-  | 'customize'
-  | 'stages'
-  | 'campaign'
-  | 'multiplayer'
-  | 'wheel'
-  | 'settings';
-
-function shouldSkipIntroOnLoad(): boolean {
+function readUrlParams(): {
+  autostart: boolean;
+  skipIntro: boolean;
+  mapIndex: number;
+  seed?: number;
+  cam?: MazeCameraMode;
+} {
   try {
     const params = new URLSearchParams(window.location.search);
-    const hash = window.location.hash;
-    if (params.get('autostart') === '1' || params.get('skipintro') === '1') return true;
-    if (hash.includes('seed=') || hash.startsWith('#room=')) return true;
+    const autostart = params.get('autostart') === '1';
+    const skipIntro = autostart || params.get('skipintro') === '1';
+    const rawMap = Number(params.get('map'));
+    const mapIndex = Number.isFinite(rawMap)
+      ? Math.max(0, Math.min(MAZE_MAPS.length - 1, Math.floor(rawMap)))
+      : 0;
+    const rawSeed = params.get('seed');
+    const seedNum = rawSeed !== null ? Number(rawSeed) : NaN;
+    const seed = Number.isFinite(seedNum) && seedNum > 0 ? Math.floor(seedNum) : undefined;
+    const rawCam = params.get('cam');
+    const cam: MazeCameraMode | undefined = rawCam === 'tpp' ? 'tpp' : rawCam === 'fpp' ? 'fpp' : undefined;
+    return { autostart, skipIntro, mapIndex, seed, cam };
   } catch {
-    // Ignore
+    return { autostart: false, skipIntro: false, mapIndex: 0 };
   }
-  return false;
 }
 
-export default function App() {
+function makeRandomSeed(): number {
+  return 1000 + Math.floor(Math.random() * 8999);
+}
+
+const INITIAL_HUD: MazeHudSnapshot = {
+  phase: 'title',
+  cameraMode: 'fpp',
+  headBob: true,
+  mapIndex: 0,
+  mapId: MAZE_MAPS[0].id,
+  mapName: MAZE_MAPS[0].name,
+  mapShortName: MAZE_MAPS[0].shortName,
+  gridSize: MAZE_MAPS[0].gridSize,
+  seed: MAZE_MAPS[0].defaultSeed,
+  elapsedSec: 0,
+  keysCollected: [],
+  requiredKeys: MAZE_MAPS[0].requiredKeys,
+  checkpointIndex: 0,
+  totalCheckpoints: 0,
+  currentLevel: 1,
+  totalLevels: 1,
+  hintsRemaining: MAX_MAZE_HINTS,
+  hintsUsed: 0,
+  fireflyActive: false,
+  chalkCount: 0,
+  nextChalkLabel: CHALK_MARKERS[0].label,
+  nextChalkCss: CHALK_MARKERS[0].css,
+  timedGateCountdown: null,
+  toggleState: 'red',
+  dashCooldownPct: 0,
+  jumpReady: true,
+  muted: false,
+  sfxEnabled: true,
+  sfxVolume: 0.85,
+  qualityMode: 'high',
+  textureTheme: 'toybox',
+  starsEarned: 0,
+  isNewBest: false,
+  toastText: null,
+  toastKey: 0,
+  shiftCountdownSec: MAZE_MAPS[0].shiftIntervalSec,
+  shiftIntervalSec: MAZE_MAPS[0].shiftIntervalSec,
+  shiftWarning: false,
+  shiftLocked: false,
+  glyphProgress: 0,
+  glyphTotal: 0,
+  glyphSequence: [],
+  mirrorSolved: false,
+  hasMirrorPuzzle: false,
+  interactPrompt: null,
+  interactLabel: null,
+  activeTip: null,
+  activeTipKey: 0,
+  hintPulse: false,
+  echoUnlocked: false,
+  echoMode: 'idle',
+  echoPct: 0,
+  hasWardens: false,
+  bellCooldownPct: 0,
+  bellActive: false,
+  wardenDanger: 0,
+  wardenAlerted: false,
+  warpFlash: 0,
+  showPbGhost: true,
+  hasPbGhost: false,
+};
+
+export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const minimapRef = useRef<HTMLCanvasElement | null>(null);
-  const popupCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const engineRef = useRef<ToyboxEngine | null>(null);
+  const engineRef = useRef<MazeGameEngine | null>(null);
+  const initialParams = useRef(readUrlParams());
+
+  const [showIntro, setShowIntro] = useState(!initialParams.current.skipIntro);
+  const [save, setSave] = useState<MazeSaveData>(() => loadMazeSave());
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
+  const [selectedMap, setSelectedMap] = useState(initialParams.current.mapIndex);
+  const [currentSeed, setCurrentSeed] = useState(
+    initialParams.current.seed ?? MAZE_MAPS[initialParams.current.mapIndex].defaultSeed,
+  );
+  const [hud, setHud] = useState<MazeHudSnapshot>(INITIAL_HUD);
+  const [victoryInfo, setVictoryInfo] = useState<{
+    mapIndex: number;
+    seed: number;
+    elapsedSec: number;
+    stars: number;
+    rank: MazeRank;
+    hintsUsed: number;
+    isNewBest: boolean;
+    bestTime: number | null;
+    isDailyRun: boolean;
+    dailyStreak: number;
+  } | null>(null);
+  const [isDailyRun, setIsDailyRun] = useState(false);
+  const isDailyRunRef = useRef(false);
+  isDailyRunRef.current = isDailyRun;
+  const [showCodeModal, setShowCodeModal] = useState(false);
+  const [codeInput, setCodeInput] = useState('');
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const todayKey = formatDateKey();
+  const dailyMapIdx = dailyMapIndexFromDateKey(todayKey);
+  const dailySeed = dailySeedFromDateKey(todayKey);
 
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
-  const joyKnobRef = useRef<HTMLDivElement | null>(null);
-  const joyPtrIdRef = useRef<number | null>(null);
+  const joyPointerId = useRef<number | null>(null);
+  const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0, active: false });
+  const [showControlsOverlay, setShowControlsOverlay] = useState(false);
 
-  const [showIntro, setShowIntro] = useState<boolean>(() => !shouldSkipIntroOnLoad());
-  const [selectedMode, setSelectedMode] = useState<GameModeId>('classic');
-  const [selectedDiffIdx, setSelectedDiffIdx] = useState(1);
-  const [save, setSave] = useState<SaveData>(() => createDefaultSave());
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [toast, setToast] = useState<{ msg: string; seq: number } | null>(null);
-  const [zoneBanner, setZoneBanner] = useState<{ id: ZoneId; seq: number } | null>(null);
-  const [victorySnap, setVictorySnap] = useState<HudSnapshot | null>(null);
-  const [activeModal, setActiveModal] = useState<TitleModal>('none');
-  const [copiedRoom, setCopiedRoom] = useState(false);
-
-  const toastTimerRef = useRef<number | null>(null);
-  const toastSeqRef = useRef(0);
-  const zoneTimerRef = useRef<number | null>(null);
-  const zoneSeqRef = useRef(0);
-
-  const handleIntroComplete = useCallback(() => {
-    setShowIntro(false);
-    engineRef.current?.setIntroActive(false);
-  }, []);
-
-  const handleIntroUnlockAudio = useCallback(() => {
-    engineRef.current?.unlockAudio();
-    engineRef.current?.sfx.playIntroChime();
+  const dismissControlsOverlay = useCallback(() => {
+    setShowControlsOverlay(false);
+    if (!saveRef.current.hasSeenControls) {
+      const nextSave: MazeSaveData = { ...saveRef.current, hasSeenControls: true };
+      saveRef.current = nextSave;
+      setSave(nextSave);
+      persistMazeSave(nextSave);
+    }
   }, []);
 
   useEffect(() => {
-    const mount = mountRef.current;
-    if (!mount) return;
+    if (showIntro || hud.phase !== 'playing') {
+      if (hud.phase !== 'playing') setShowControlsOverlay(false);
+      return;
+    }
+    if (saveRef.current.hasSeenControls) return;
 
-    const engine = new ToyboxEngine(mount, {
-      onHudUpdate: (snap) => setHud(snap),
-      onToast: (msg, durationMs = 2200) => {
-        toastSeqRef.current += 1;
-        setToast({ msg, seq: toastSeqRef.current });
-        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = window.setTimeout(() => setToast(null), durationMs);
-      },
-      onZoneChange: (zoneId) => {
-        zoneSeqRef.current += 1;
-        setZoneBanner({ id: zoneId, seq: zoneSeqRef.current });
-        if (zoneTimerRef.current) window.clearTimeout(zoneTimerRef.current);
-        zoneTimerRef.current = window.setTimeout(() => setZoneBanner(null), 2450);
-      },
-      onVictoryReady: (snap) => setVictorySnap(snap),
-      onSaveChange: (s) => setSave({ ...s }),
-    });
+    setShowControlsOverlay(true);
+    const timer = window.setTimeout(dismissControlsOverlay, 3200);
 
+    const onFirstKey = (e: KeyboardEvent) => {
+      if (
+        e.code.startsWith('Arrow') ||
+        e.code === 'KeyW' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyS' ||
+        e.code === 'KeyD' ||
+        e.code === 'Space' ||
+        e.code === 'ShiftLeft' ||
+        e.code === 'ShiftRight' ||
+        e.code === 'KeyE'
+      ) {
+        dismissControlsOverlay();
+      }
+    };
+    const onFirstPointer = () => dismissControlsOverlay();
+
+    window.addEventListener('keydown', onFirstKey, { passive: true });
+    window.addEventListener('pointerdown', onFirstPointer, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onFirstKey);
+      window.removeEventListener('pointerdown', onFirstPointer);
+    };
+  }, [showIntro, hud.phase, dismissControlsOverlay]);
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const initialSave = saveRef.current;
+    const engine = new MazeGameEngine(
+      el,
+      initialParams.current.mapIndex,
+      initialParams.current.seed ?? MAZE_MAPS[initialParams.current.mapIndex].defaultSeed,
+      {
+        muted: initialSave.muted,
+        sfxEnabled: initialSave.sfxEnabled,
+        sfxVolume: initialSave.sfxVolume,
+        seenTips: initialSave.seenTips,
+        showPbGhost: initialSave.showPbGhost,
+        pbGhosts: initialSave.pbGhosts,
+        qualityMode: initialSave.qualityMode,
+        textureTheme: initialSave.textureTheme,
+        headBob: initialSave.headBob,
+        cameraMode: initialParams.current.cam ?? initialSave.cameraMode,
+      },
+      {
+        onHudUpdate: (snap) => setHud(snap),
+        onTipSeen: (tip: MazeTipId) => {
+          const prev = saveRef.current;
+          if (prev.seenTips.includes(tip)) return;
+          const nextSave: MazeSaveData = {
+            ...prev,
+            seenTips: [...prev.seenTips, tip],
+          };
+          saveRef.current = nextSave;
+          setSave(nextSave);
+          persistMazeSave(nextSave);
+        },
+        onVictory: (info) => {
+          const mapDef = MAZE_MAPS[info.mapIndex];
+          const prev = saveRef.current;
+          const prevRec = prev.records[mapDef.id];
+          const isNewBest = !prevRec || info.elapsedSec < prevRec.bestTime;
+          const nextRec = {
+            stars: Math.max(prevRec?.stars ?? 0, info.stars),
+            bestTime: isNewBest ? info.elapsedSec : prevRec!.bestTime,
+            bestSeed: isNewBest ? info.seed : prevRec!.bestSeed,
+          };
+          const dailyActive = isDailyRunRef.current;
+          const today = formatDateKey();
+          const streakRes = dailyActive
+            ? updateDailyStreak(prev.dailyLastDate, prev.dailyStreak, today)
+            : { streak: prev.dailyStreak, isNewDay: false };
+          const nextPbGhosts =
+            isNewBest && info.ghostSamples.length >= 2
+              ? { ...prev.pbGhosts, [mapDef.id]: info.ghostSamples }
+              : prev.pbGhosts;
+          const nextSave: MazeSaveData = {
+            ...prev,
+            highestUnlocked: Math.max(
+              prev.highestUnlocked,
+              Math.min(MAZE_MAPS.length - 1, info.mapIndex + 1),
+            ),
+            records: {
+              ...prev.records,
+              [mapDef.id]: nextRec,
+            },
+            pbGhosts: nextPbGhosts,
+            dailyLastDate: dailyActive ? today : prev.dailyLastDate,
+            dailyStreak: dailyActive ? streakRes.streak : prev.dailyStreak,
+            dailyBestDate:
+              dailyActive && (prev.dailyBestDate !== today || prev.dailyBestTime === null || info.elapsedSec < prev.dailyBestTime)
+                ? today
+                : prev.dailyBestDate,
+            dailyBestTime:
+              dailyActive && (prev.dailyBestDate !== today || prev.dailyBestTime === null || info.elapsedSec < prev.dailyBestTime)
+                ? info.elapsedSec
+                : prev.dailyBestTime,
+          };
+          saveRef.current = nextSave;
+          setSave(nextSave);
+          persistMazeSave(nextSave);
+          if (isNewBest && info.ghostSamples.length >= 2) {
+            engineRef.current?.setPbGhostForMap(mapDef.id, info.ghostSamples);
+          }
+          setVictoryInfo({
+            mapIndex: info.mapIndex,
+            seed: info.seed,
+            elapsedSec: info.elapsedSec,
+            stars: info.stars,
+            rank: info.rank,
+            hintsUsed: info.hintsUsed,
+            isNewBest,
+            bestTime: nextRec.bestTime,
+            isDailyRun: dailyActive,
+            dailyStreak: nextSave.dailyStreak,
+          });
+        },
+      },
+    );
     engineRef.current = engine;
-    engine.setIntroActive(!shouldSkipIntroOnLoad());
-    if (minimapRef.current) engine.setMinimapCanvas(minimapRef.current);
-    if (popupCanvasRef.current) engine.setPopupCanvas(popupCanvasRef.current);
 
-    const params = new URLSearchParams(window.location.search);
-    const hash = window.location.hash;
-    const challenge = decodeChallengeHash(hash);
-    if (challenge) {
-      if (challenge.stage) engine.selectStage(challenge.stage);
-      if (challenge.mutator) engine.setMutator(challenge.mutator);
-      if (challenge.diffIdx !== undefined) setSelectedDiffIdx(challenge.diffIdx);
-      engine.startChallengeSeed(challenge.seed);
-    } else if (hash.startsWith('#room=') && hash.length >= 10) {
-      const code = hash.replace('#room=', '').slice(0, 4).toUpperCase();
-      setSelectedMode('multiplayer');
-      engine.joinOnlineRoom(code);
-      setActiveModal('multiplayer');
-    } else if (params.get('autostart') === '1') {
-      const diffParam = params.get('diff');
-      const dIdx = diffParam ? DIFFICULTIES.findIndex((d) => d.id === diffParam.toLowerCase()) : 1;
-      const safeIdx = dIdx >= 0 ? dIdx : 1;
-      setSelectedDiffIdx(safeIdx);
-      engine.startGame(safeIdx, 'classic');
+    if (initialParams.current.autostart) {
+      engine.startRun();
     }
 
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      if (zoneTimerRef.current) window.clearTimeout(zoneTimerRef.current);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
 
-  useEffect(() => {
-    engineRef.current?.setIntroActive(showIntro);
-  }, [showIntro]);
+  const handleSelectMap = useCallback((idx: number) => {
+    if (idx > saveRef.current.highestUnlocked) return;
+    const seed = MAZE_MAPS[idx].defaultSeed;
+    setSelectedMap(idx);
+    setCurrentSeed(seed);
+    setVictoryInfo(null);
+    engineRef.current?.loadMap(idx, seed, false);
+  }, []);
 
-  useEffect(() => {
-    engineRef.current?.setMinimapCanvas(minimapRef.current);
-    engineRef.current?.setPopupCanvas(popupCanvasRef.current);
-  }, [hud.phase]);
+  const handleRandomizeTitleSeed = useCallback(() => {
+    const nextSeed = makeRandomSeed();
+    setCurrentSeed(nextSeed);
+    engineRef.current?.loadMap(selectedMap, nextSeed, false);
+  }, [selectedMap]);
 
-  const handleSelectMode = (mode: GameModeId) => {
-    engineRef.current?.unlockAudio();
-    engineRef.current?.sfx.playClick();
-    setSelectedMode(mode);
-    engineRef.current?.selectMode(mode);
-    if (mode === 'campaign') setActiveModal('campaign');
-    else if (mode === 'multiplayer') setActiveModal('multiplayer');
-  };
+  const handlePlay = useCallback(() => {
+    setIsDailyRun(false);
+    setVictoryInfo(null);
+    engineRef.current?.loadMap(selectedMap, currentSeed, true);
+  }, [selectedMap, currentSeed]);
 
-  const handleSelectDifficulty = (idx: number) => {
-    engineRef.current?.unlockAudio();
-    engineRef.current?.sfx.playClick();
-    setSelectedDiffIdx(idx);
-    engineRef.current?.selectDifficulty(idx);
-  };
+  const handlePlayDaily = useCallback(() => {
+    setIsDailyRun(true);
+    setSelectedMap(dailyMapIdx);
+    setCurrentSeed(dailySeed);
+    setVictoryInfo(null);
+    engineRef.current?.loadMap(dailyMapIdx, dailySeed, true);
+  }, [dailyMapIdx, dailySeed]);
 
-  const handleStart = () => {
-    engineRef.current?.unlockAudio();
-    if (selectedMode === 'campaign') {
-      engineRef.current?.sfx.playClick();
-      setActiveModal('campaign');
+  const handleSubmitShareCode = useCallback(() => {
+    const parsed = parseShareCode(codeInput);
+    if (parsed === null) {
+      setCodeError('Enter a valid code like KBT-4821');
       return;
     }
-    if (selectedMode === 'multiplayer') {
-      engineRef.current?.sfx.playClick();
-      setActiveModal('multiplayer');
-      return;
-    }
-    setVictorySnap(null);
-    setActiveModal('none');
-    engineRef.current?.sfx.playClick();
-    engineRef.current?.startGame(selectedDiffIdx, selectedMode);
-  };
+    setCodeError(null);
+    setShowCodeModal(false);
+    setIsDailyRun(false);
+    setCurrentSeed(parsed);
+    setVictoryInfo(null);
+    engineRef.current?.loadMap(selectedMap, parsed, true);
+  }, [codeInput, selectedMap]);
 
-  const handleNextChallenge = () => {
-    engineRef.current?.unlockAudio();
-    if (hud.mode === 'campaign' && hud.campaignLevel && hud.campaignLevel < 8) {
-      setVictorySnap(null);
-      engineRef.current?.sfx.playClick();
-      engineRef.current?.startCampaignLevel(hud.campaignLevel + 1);
-      return;
-    }
-    const modeIdx = GAME_MODES.findIndex((m) => m.id === selectedMode);
-    const nextMode = GAME_MODES[(modeIdx + 1) % GAME_MODES.length].id;
-    const nextDiff =
-      selectedMode === 'classic' ? (selectedDiffIdx + 1) % DIFFICULTIES.length : selectedDiffIdx;
-    const chosenMode =
-      selectedMode === 'classic' && nextDiff !== 0
-        ? 'classic'
-        : nextMode === 'campaign' || nextMode === 'multiplayer'
-          ? 'classic'
-          : nextMode;
-    setSelectedMode(chosenMode);
-    setSelectedDiffIdx(nextDiff);
-    setVictorySnap(null);
-    engineRef.current?.sfx.playClick();
-    engineRef.current?.startGame(nextDiff, chosenMode);
-  };
+  const handleNewSeedInGame = useCallback(() => {
+    setIsDailyRun(false);
+    const nextSeed = makeRandomSeed();
+    setCurrentSeed(nextSeed);
+    setVictoryInfo(null);
+    const activeIdx = engineRef.current?.getMapIndex() ?? selectedMap;
+    engineRef.current?.loadMap(activeIdx, nextSeed, true);
+  }, [selectedMap]);
 
-  const handleReturnToTitle = () => {
-    engineRef.current?.unlockAudio();
-    setVictorySnap(null);
-    setZoneBanner(null);
-    setActiveModal('none');
-    engineRef.current?.sfx.playClick();
-    engineRef.current?.returnToTitle();
-  };
+  const handleTogglePbGhost = useCallback(() => {
+    const next = !saveRef.current.showPbGhost;
+    const nextSave = { ...saveRef.current, showPbGhost: next };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setShowPbGhost(next);
+  }, []);
 
-  const handleCopySandboxCode = () => {
-    const code = engineRef.current?.getSandboxShareCode() ?? '';
-    if (!code) return;
-    const url = `${window.location.origin}${window.location.pathname}#sandbox=${code}`;
-    void navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedRoom(true);
-    window.setTimeout(() => setCopiedRoom(false), 1600);
-  };
+  const handleToggleCamera = useCallback(() => {
+    engineRef.current?.toggleCameraMode();
+    const nextMode = engineRef.current?.getCameraMode() ?? 'fpp';
+    const nextSave = { ...saveRef.current, cameraMode: nextMode };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+  }, []);
 
-  const updateJoystick = (clientX: number, clientY: number) => {
+  const handleToggleHeadBob = useCallback(() => {
+    const next = !saveRef.current.headBob;
+    const nextSave = { ...saveRef.current, headBob: next };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setHeadBob(next);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    const nextMuted = !saveRef.current.muted;
+    const nextSave = { ...saveRef.current, muted: nextMuted };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setMuted(nextMuted);
+  }, []);
+
+  const handleToggleSfx = useCallback(() => {
+    const nextSfx = !saveRef.current.sfxEnabled;
+    const nextSave = { ...saveRef.current, sfxEnabled: nextSfx };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setSfxEnabled(nextSfx);
+  }, []);
+
+  const handleChangeSfxVolume = useCallback((vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    const nextSave = { ...saveRef.current, sfxVolume: clamped };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setSfxVolume(clamped);
+  }, []);
+
+  const handleToggleQuality = useCallback(() => {
+    const nextQ: 'high' | 'low' = saveRef.current.qualityMode === 'high' ? 'low' : 'high';
+    const nextSave = { ...saveRef.current, qualityMode: nextQ };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setQualityMode(nextQ);
+  }, []);
+
+  const handleChangeTextureTheme = useCallback((theme: MazeTextureTheme) => {
+    const nextSave = { ...saveRef.current, textureTheme: theme };
+    saveRef.current = nextSave;
+    setSave(nextSave);
+    persistMazeSave(nextSave);
+    engineRef.current?.setTextureTheme(theme);
+  }, []);
+
+  // Floating virtual joystick handlers
+  const updateJoystickFromClient = useCallback((clientX: number, clientY: number) => {
     const base = joyBaseRef.current;
-    const knob = joyKnobRef.current;
-    if (!base || !knob) return;
+    if (!base) return;
     const rect = base.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -339,1134 +475,849 @@ export default function App() {
       dx = (dx / dist) * maxR;
       dy = (dy / dist) * maxR;
     }
-    knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-    engineRef.current?.setJoystickVector(dx / maxR, dy / maxR);
-  };
+    setJoyOffset({ x: dx, y: dy, active: true });
+    engineRef.current?.setVirtualJoystick(dx / maxR, dy / maxR);
+  }, []);
 
-  const resetJoystick = () => {
-    joyPtrIdRef.current = null;
-    if (joyKnobRef.current) joyKnobRef.current.style.transform = 'translate(-50%, -50%)';
-    engineRef.current?.setJoystickVector(0, 0);
-  };
+  const handleJoyDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      dismissControlsOverlay();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      joyPointerId.current = e.pointerId;
+      updateJoystickFromClient(e.clientX, e.clientY);
+    },
+    [updateJoystickFromClient, dismissControlsOverlay],
+  );
 
-  const activePreset = DIFFICULTIES[selectedDiffIdx];
-  const activeModeMeta = GAME_MODES.find((m) => m.id === selectedMode) ?? GAME_MODES[0];
-  const activeStageMeta = STAGES.find((s) => s.id === (save.selectedStage || 'playroom')) ?? STAGES[0];
-  const activeMutatorMeta =
-    MUTATORS.find((m) => m.id === (save.activeMutator || 'none')) ?? MUTATORS[0];
+  const handleJoyMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (joyPointerId.current !== e.pointerId) return;
+      e.stopPropagation();
+      updateJoystickFromClient(e.clientX, e.clientY);
+    },
+    [updateJoystickFromClient],
+  );
 
-  const pct = hud.totalGoal > 0 ? hud.collectedGoal / hud.totalGoal : 0;
-  const pctDisplay = Math.round(pct * 100);
-  const targetDisplay = Math.round(hud.targetPct * 100);
-  const fillWidth = Math.min(100, hud.targetPct > 0 ? (pct / hud.targetPct) * 100 : 0);
+  const handleJoyUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (joyPointerId.current !== e.pointerId) return;
+    e.stopPropagation();
+    joyPointerId.current = null;
+    setJoyOffset({ x: 0, y: 0, active: false });
+    engineRef.current?.setVirtualJoystick(0, 0);
+  }, []);
 
-  const tierBg =
-    hud.tier >= 4
-      ? 'bg-[#FFD129] text-[#333847]'
-      : hud.tier === 3
-        ? 'bg-[#9B5DE5] text-white'
-        : hud.tier === 2
-          ? 'bg-[#4DA8E0] text-white'
-          : 'bg-[#FFD93D] text-[#333847]';
-
-  const tierShortLabel =
-    hud.tier >= 4 ? 'MEGA' : hud.tier === 3 ? 'JUMBO' : hud.tier === 2 ? 'MED' : 'SMALL';
-
-  const showVictoryModal = hud.phase === 'victory' && victorySnap !== null;
-  const showDiffRow =
-    selectedMode === 'classic' ||
-    selectedMode === 'timetrial' ||
-    selectedMode === 'endless' ||
-    selectedMode === 'zen';
-
-  const rankColors: Record<string, string> = {
-    'S+': '#FFD129',
-    S: '#FF9F43',
-    A: '#6BCB77',
-    B: '#4DA8E0',
-  };
-
-  const activeFormMeta = hud.activeForm !== 'none' ? BALL_FORM_META[hud.activeForm] : null;
-  const chargeFormMeta = hud.formChargeType ? BALL_FORM_META[hud.formChargeType] : null;
-  const hasGoalBar =
-    hud.mode !== 'endless' &&
-    hud.mode !== 'zen' &&
-    hud.mode !== 'brawl' &&
-    hud.mode !== 'sandbox';
+  const isTimedUrgent = hud.timedGateCountdown !== null && hud.timedGateCountdown > 0;
+  const dashReady = hud.dashCooldownPct <= 0.01;
+  const dashRingCircumference = 2 * Math.PI * 24;
+  const shiftPct = Math.max(0, Math.min(100, (hud.shiftCountdownSec / Math.max(1, hud.shiftIntervalSec)) * 100));
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#151736]">
-      {/* Isolated WebGL Canvas Container */}
-      <div ref={mountRef} className="fixed inset-0 w-full h-full" />
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#0E1128] select-none">
+      {/* Live 3D WebGL Maze Canvas */}
+      <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Lightweight 2D Canvas Overlay for World-Space Floating Popups & Online Tags */}
-      {hud.phase === 'playing' && !hud.photoMode && (
-        <canvas
-          ref={popupCanvasRef}
-          className="fixed inset-0 w-full h-full pointer-events-none z-[15]"
+      {/* Developer Brand Intro Splash */}
+      {showIntro && (
+        <KbtIntroSplash
+          onComplete={() => setShowIntro(false)}
+          onUnlockAudio={() => {}}
         />
       )}
 
-      {/* 2P Split-Screen Divider */}
-      {hud.phase === 'playing' && hud.mode === 'brawl' && !hud.photoMode && (
-        <div className="fixed top-0 bottom-0 left-1/2 -translate-x-1/2 w-[5px] bg-[#333847] z-[12] pointer-events-none" />
-      )}
-
-      {/* ================= TITLE SCREEN ================= */}
-      {hud.phase === 'title' && (
-        <div className="fixed inset-0 z-20 flex flex-col items-center justify-between p-3 sm:p-4 pointer-events-none">
-          {/* Top Bar: Compact Glass-Toybox Currencies & Feature Pills */}
-          <div className="w-full max-w-[1220px] flex flex-wrap items-start justify-between gap-2 pointer-events-auto">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center gap-1.5 bg-[#FDF5E3]/90 border-[2.5px] border-[#333847] rounded-full px-3 py-1 shadow-[0_3px_0_rgba(51,56,71,0.9)] font-display text-xs sm:text-sm text-[#333847] tabular-nums">
-                <Star className="w-4 h-4 text-[#FFB703] fill-[#FFD129]" />
-                {save.totalStars}
-              </div>
-              <div className="flex items-center gap-1.5 bg-[#FDF5E3]/90 border-[2.5px] border-[#333847] rounded-full px-3 py-1 shadow-[0_3px_0_rgba(51,56,71,0.9)] font-display text-xs sm:text-sm text-[#333847] tabular-nums">
-                <Coins className="w-4 h-4 text-[#D99B00]" />
-                {save.coins}
-              </div>
-              {activeMutatorMeta.id !== 'none' && (
-                <div
-                  className="font-display text-[11px] text-white border-2 border-[#333847] rounded-full px-2.5 py-0.5 shadow-[0_2px_0_rgba(51,56,71,0.9)]"
-                  style={{ backgroundColor: activeMutatorMeta.color }}
-                >
-                  {activeMutatorMeta.short} · {activeMutatorMeta.coinMult.toFixed(1)}×
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              <button
-                type="button"
-                aria-label="Open playroom stages"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('stages');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#3DC7BF] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <MapIcon className="w-4 h-4" />
-                <span className="hidden md:inline">{activeStageMeta.short.toUpperCase()}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open story campaign"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('campaign');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#FF9F43] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <Flag className="w-4 h-4" />
-                <span className="hidden md:inline">STORY</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open online multiplayer room"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('multiplayer');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#4DA8E0] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <Users className="w-4 h-4" />
-                <span className="hidden md:inline">ONLINE</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open mutator wheel"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('wheel');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#9B5DE5] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <Dices className="w-4 h-4" />
-                <span className="hidden lg:inline">WHEEL</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open ball skins and trails"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('customize');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#FF6B6B] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <Palette className="w-4 h-4" />
-                <span className="hidden lg:inline">SKINS</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open sticker book"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('stickers');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#FFD93D] hover:brightness-105 hover:-translate-y-0.5 text-[#333847] border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <BookOpen className="w-4 h-4" />
-                <span className="hidden lg:inline">STICKERS</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open prize capsule"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('capsule');
-                }}
-                className="font-display text-[11px] sm:text-xs bg-[#FF8FBD] hover:brightness-105 hover:-translate-y-0.5 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1"
-              >
-                <Gift className="w-4 h-4" />
-                <span className="hidden lg:inline">CAPSULE</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Open settings"
-                onClick={() => {
-                  engineRef.current?.unlockAudio();
-                  engineRef.current?.sfx.playClick();
-                  setActiveModal('settings');
-                }}
-                className="bg-[#FDF5E3]/92 hover:bg-white hover:-translate-y-0.5 text-[#333847] border-[2.5px] border-[#333847] rounded-full p-1.5 shadow-[0_3px_0_rgba(51,56,71,0.9)] active:translate-y-0.5 transition-all cursor-pointer"
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Center-Upper SVG Emblem Lockup */}
-          <div className="flex flex-col items-center -mt-3 sm:-mt-4">
+      {/* ================= TITLE SCREEN (zero-scroll 100dvh, dark-indigo & gold) ================= */}
+      {!showIntro && hud.phase === 'title' && (
+        <div
+          className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-between px-4"
+          style={{
+            paddingTop: 'max(18px, env(safe-area-inset-top))',
+            paddingBottom: 'max(14px, env(safe-area-inset-bottom))',
+            background:
+              'linear-gradient(180deg, rgba(11,14,34,0.72) 0%, rgba(11,14,34,0.12) 45%, rgba(11,14,34,0.86) 100%)',
+          }}
+        >
+          <div className="flex flex-col items-center">
             <TitleEmblem />
+            <p className="mt-1 text-[11px] font-bold tracking-[0.26em] text-[#FFD129]/90 uppercase">
+              3D Changing Maze · FPP &amp; Close TPP
+            </p>
           </div>
 
-          {/* Bottom Dock: Floating Glass-Cream Arcade Card */}
-          <div className="w-full max-w-[1220px] flex items-end justify-center lg:justify-between gap-3">
-            {/* 3 Quick Missions (desktop left card) */}
-            <div className="hidden lg:block w-[235px] bg-[#FDF5E3]/88 border-[2.5px] border-[#333847] rounded-[22px] shadow-[0_5px_0_rgba(51,56,71,0.85)] p-3 pointer-events-auto">
-              <div className="font-display text-[11px] tracking-wider text-[#FF6B6B] mb-2">
-                TODAY&apos;S MISSIONS
-              </div>
-              <div className="flex flex-col gap-1.5">
-                {save.missions.map((m) => {
-                  const def = MISSIONS_POOL.find((d) => d.id === m.id);
-                  if (!def) return null;
-                  return (
-                    <div
-                      key={m.id}
-                      className={`text-[11px] font-bold flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-xl border border-[#333847]/20 ${
-                        m.completed ? 'bg-[#DCFCE7] text-[#166534]' : 'bg-white/92 text-[#333847]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1 truncate">
-                        {m.completed && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
-                        <span className="truncate">{def.title}</span>
-                      </span>
-                      <span className="text-[10px] font-display text-[#D99B00] shrink-0">
-                        {m.completed ? 'DONE' : `+${def.rewardCoins}c`}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Central Floating Glass-Cream Play Card */}
-            <div className="w-full max-w-[650px] flex flex-col items-center gap-1.5 pointer-events-auto">
-              <div className="w-full bg-[#FDF5E3]/90 border-[3px] border-[#333847] rounded-[26px] shadow-[0_7px_0_rgba(51,56,71,0.9),0_16px_32px_rgba(30,36,56,0.18)] p-3 sm:p-4 text-center">
-                {/* 10 Mode Pills (2 clean rows of 5) */}
-                <div className="grid grid-cols-5 gap-1 sm:gap-1.5 mb-2">
-                  {GAME_MODES.map((m) => {
-                    const isActive = m.id === selectedMode;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => handleSelectMode(m.id)}
-                        style={isActive ? { backgroundColor: m.color } : undefined}
-                        className={`font-display text-[9.5px] sm:text-[11px] py-1.5 px-0.5 sm:px-1 rounded-full border-[2px] border-[#333847] cursor-pointer transition-all hover:-translate-y-0.5 active:translate-y-0.5 ${
-                          isActive
-                            ? 'text-white shadow-[0_3px_0_#333847] -translate-y-0.5'
-                            : 'bg-white/90 text-[#333847] shadow-[0_2px_0_rgba(51,56,71,0.65)] hover:bg-white'
-                        }`}
-                      >
-                        <span className="block truncate">{m.short}</span>
-                        <span className="block text-[8px] font-body font-bold opacity-85 leading-none mt-0.5">
-                          {m.badge}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Difficulty Pills */}
-                {showDiffRow && (
-                  <div className="grid grid-cols-5 gap-1.5 mb-2 max-[480px]:grid-cols-3">
-                    {DIFFICULTIES.map((d, idx) => {
-                      const isActive = idx === selectedDiffIdx;
-                      const rec = save.records[d.id];
-                      const starStr = rec ? formatStars(rec.stars) : '☆☆☆';
-                      return (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => handleSelectDifficulty(idx)}
-                          style={isActive ? { backgroundColor: d.color } : undefined}
-                          className={`font-display text-[10.5px] sm:text-xs py-1 px-1 rounded-full border-[2px] border-[#333847] cursor-pointer transition-all hover:-translate-y-0.5 active:translate-y-0.5 ${
-                            isActive
-                              ? 'text-white shadow-[0_3px_0_#333847] -translate-y-0.5'
-                              : 'bg-white/90 text-[#333847] shadow-[0_2px_0_rgba(51,56,71,0.65)]'
-                          }`}
-                        >
-                          <span className="block whitespace-nowrap">{d.name}</span>
-                          {selectedMode === 'classic' && (
-                            <span className="block text-[9px] leading-tight text-[#FFD129] [text-shadow:0_1px_0_#333847]">
-                              {starStr}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Difficulty Warning Badge + Live Hazard Counter */}
-                {showDiffRow && (
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 mb-2">
-                    <span
-                      className="font-display text-[10px] tracking-wider text-white border-2 border-[#333847] rounded-full px-2.5 py-0.5 shadow-[0_2px_0_#333847]"
-                      style={{ backgroundColor: activePreset.color }}
-                    >
-                      {activePreset.warningLabel} · {activePreset.arenaSize}×{activePreset.arenaSize}
-                    </span>
-                    <span className="font-display text-[10px] text-[#333847] bg-white/92 border-2 border-[#333847]/70 rounded-full px-2.5 py-0.5 tabular-nums">
-                      {activePreset.bumperCount} Bumpers · {activePreset.robotCount + activePreset.rcCount} Patrols · {activePreset.roombaCount} Roombas
-                    </span>
-                    {activePreset.bossRequired && (
-                      <span className="font-display text-[10px] text-white bg-[#E63946] border-2 border-[#333847] rounded-full px-2.5 py-0.5 shadow-[0_2px_0_#333847]">
-                        BOSS REQUIRED
-                      </span>
+          <div className="pointer-events-auto flex w-full max-w-[700px] flex-col items-center gap-3">
+            {/* 5 Maze Map Cards */}
+            <div className="grid w-full grid-cols-5 gap-1.5 sm:gap-2">
+              {MAZE_MAPS.map((m) => {
+                const locked = m.index > save.highestUnlocked;
+                const active = selectedMap === m.index;
+                const rec = save.records[m.id];
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={locked}
+                    onClick={() => handleSelectMap(m.index)}
+                    className={`relative flex min-h-[70px] flex-col items-center justify-center rounded-2xl border px-1 py-2 text-center transition-transform ${
+                      locked
+                        ? 'cursor-not-allowed border-white/10 bg-[#121633]/75 text-white/35'
+                        : active
+                          ? 'scale-[1.03] border-[#FFD129] bg-[#161B42]/95 text-[#FFF8EB]'
+                          : 'border-white/15 bg-[#121633]/88 text-[#E2E8F0] hover:border-[#FFD129]/55 active:translate-y-0.5'
+                    }`}
+                    style={{
+                      boxShadow: active
+                        ? '0 0 0 2px rgba(255,209,41,0.35), 0 8px 20px rgba(0,0,0,0.45)'
+                        : '0 4px 12px rgba(0,0,0,0.3)',
+                    }}
+                  >
+                    {locked ? (
+                      <Lock className="h-4 w-4 opacity-55" />
+                    ) : (
+                      <span
+                        className="h-1.5 w-7 rounded-full"
+                        style={{ backgroundColor: m.accentCss }}
+                      />
                     )}
-                  </div>
-                )}
-
-                <p className="text-xs font-bold text-[#4A5065] mb-2.5 leading-snug min-h-[1.35rem] flex items-center justify-center">
-                  {selectedMode === 'classic' ? activePreset.desc : activeModeMeta.desc}
-                  {selectedMode === 'daily' &&
-                    save.dailyBestTime &&
-                    ` · Best: ${formatTime(save.dailyBestTime)}`}
-                  {selectedMode === 'tinygiant' &&
-                    save.tinyGiantBestTime &&
-                    ` · Best: ${formatTime(save.tinyGiantBestTime)}`}
-                </p>
-
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={handleStart}
-                  className="font-display text-xl sm:text-2xl tracking-wide bg-gradient-to-b from-[#77D982] to-[#56BD63] hover:brightness-105 hover:-translate-y-0.5 text-white [text-shadow:2px_2px_0_#2F3545] border-[3.5px] border-[#333847] rounded-full px-11 py-2 shadow-[0_5px_0_#333847] active:translate-y-1 active:shadow-[0_2px_0_#333847] cursor-pointer transition-all"
-                >
-                  {selectedMode === 'campaign'
-                    ? 'PICK LEVEL'
-                    : selectedMode === 'multiplayer'
-                      ? 'OPEN LOBBY'
-                      : 'ROLL OUT!'}
-                </button>
-              </div>
-
-              {/* Minimal Control Hint + Sleek BY KBT Studio Badge */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="hidden sm:inline-block text-[10.5px] font-bold text-[#333847]/90 bg-[#FDF5E3]/82 border border-[#333847]/25 px-3 py-0.5 rounded-full">
-                  WASD/Arrows: Move · Shift: Spin-Dash · Space: Jump · P: Photo · R: Restart
-                </span>
-                <span className="font-display text-[10px] tracking-[0.22em] text-[#FDF5E3] bg-[#1F2347]/90 border border-[#FFD129]/60 px-3 py-0.5 rounded-full shadow-[0_2px_0_rgba(21,23,54,0.85)]">
-                  BY <span className="text-[#FFD129]">KBT</span>
-                </span>
-              </div>
+                    <span className="mt-1 truncate text-[10px] font-black leading-tight sm:text-xs">
+                      {m.shortName}
+                    </span>
+                    <span className="text-[9px] font-bold text-[#FFD129]/85 tabular-nums">
+                      {m.gridSize}×{m.gridSize} · {m.shiftIntervalSec}s
+                    </span>
+                    <div className="mt-0.5 flex items-center gap-0.5">
+                      {[1, 2, 3].map((s) => (
+                        <Star
+                          key={s}
+                          className={`h-2.5 w-2.5 ${
+                            rec && s <= rec.stars
+                              ? 'fill-[#FFD129] text-[#FFD129]'
+                              : 'fill-transparent text-white/25'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Balance spacer */}
-            <div className="hidden lg:block w-[235px]" />
+            <div className="flex w-full max-w-[520px] items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRandomizeTitleSeed}
+                aria-label="Randomize maze seed"
+                title={`New Seed (${formatShareCode(currentSeed)})`}
+                className="flex min-h-[54px] flex-col items-center justify-center rounded-2xl border border-[#FFD129]/45 bg-[#161B42]/92 px-3 text-[#FFD129] active:translate-y-0.5"
+                style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.4)' }}
+              >
+                <Shuffle className="h-4 w-4" />
+                <span className="mt-0.5 text-[9px] font-black tabular-nums">
+                  {formatShareCode(currentSeed)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-start="true"
+                onClick={handlePlay}
+                className="flex min-h-[54px] flex-1 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFF5B8]/60 bg-gradient-to-b from-[#FFD84D] to-[#F59E0B] text-xl tracking-wide text-[#1A1530] active:translate-y-0.5 sm:text-2xl"
+                style={{
+                  fontFamily: '"Lilita One", sans-serif',
+                  boxShadow: '0 5px 0 #78350F, 0 12px 24px rgba(0,0,0,0.45)',
+                }}
+              >
+                <Play className="h-5 w-5 fill-current sm:h-6 sm:w-6" />
+                PLAY {MAZE_MAPS[selectedMap].shortName.toUpperCase()}
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePlayDaily}
+                aria-label="Play Daily Maze"
+                className="relative flex min-h-[54px] flex-col items-center justify-center rounded-2xl border border-[#38BDF8]/65 bg-[#0F2342]/94 px-3 text-[#7DD3FC] active:translate-y-0.5"
+                style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.4)' }}
+              >
+                <Calendar className="h-4 w-4" />
+                <span className="mt-0.5 text-[9px] font-black tracking-wider uppercase">
+                  DAILY
+                </span>
+                {save.dailyStreak > 0 && (
+                  <span className="absolute -right-1.5 -top-1.5 flex items-center gap-0.5 rounded-full border border-[#0F132E] bg-[#F97316] px-1.5 text-[9px] font-black text-white">
+                    <Flame className="h-2.5 w-2.5" />
+                    {save.dailyStreak}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCodeInput(formatShareCode(currentSeed));
+                  setCodeError(null);
+                  setShowCodeModal(true);
+                }}
+                aria-label="Enter share code"
+                className="flex min-h-[54px] flex-col items-center justify-center rounded-2xl border border-[#C084FC]/55 bg-[#20163E]/94 px-3 text-[#E9D5FF] active:translate-y-0.5"
+                style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.4)' }}
+              >
+                <Copy className="h-4 w-4" />
+                <span className="mt-0.5 text-[9px] font-black tracking-wider uppercase">
+                  CODE
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide text-[#E2E8F0]/88">
+              <span>{MAZE_MAPS[selectedMap].difficultyLabel}</span>
+              <span aria-hidden="true" className="text-[#FFD129]">·</span>
+              <span>{MAZE_MAPS[selectedMap].featureSummary}</span>
+            </div>
+
+            <div className="mt-0.5 text-[10px] font-black tracking-[0.32em] text-[#FFD129]/80 uppercase">
+              BY KBT
+            </div>
           </div>
         </div>
       )}
 
-      {/* ================= SLEEK MODERN ARCADE HUD ================= */}
-      {(hud.phase === 'playing' || hud.phase === 'paused' || hud.phase === 'victory') &&
-        !hud.photoMode && (
+      {/* ================= SHARE CODE MODAL ================= */}
+      {showCodeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(10, 12, 30, 0.82)' }}
+        >
+          <div className="w-[90vw] max-w-[340px] rounded-[24px] border border-[#FFD129]/50 bg-[#121636] p-5 text-[#FFF8EB]">
+            <div className="mb-3 flex items-center justify-between">
+              <h3
+                className="text-xl tracking-wide text-[#FFD129]"
+                style={{ fontFamily: '"Lilita One", sans-serif' }}
+              >
+                ENTER MAZE CODE
+              </h3>
+              <button
+                type="button"
+                aria-label="Close code modal"
+                onClick={() => setShowCodeModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#0A0D24] text-white/75"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={codeInput}
+              onChange={(e) => {
+                setCodeInput(e.target.value);
+                setCodeError(null);
+              }}
+              placeholder="KBT-4821"
+              className="mb-2 w-full rounded-xl border border-[#FFD129]/45 bg-[#0A0D24] px-3.5 py-2.5 text-center text-lg font-black tracking-widest text-[#FFF8EB] uppercase outline-none"
+            />
+            {codeError && (
+              <p className="mb-2 text-center text-xs font-bold text-[#FDA4AF]">{codeError}</p>
+            )}
+            <button
+              type="button"
+              onClick={handleSubmitShareCode}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border-2 border-[#FFF5B8]/60 bg-gradient-to-b from-[#FFD84D] to-[#F59E0B] text-base font-black text-[#1A1530]"
+              style={{ fontFamily: '"Lilita One", sans-serif' }}
+            >
+              PLAY CODE
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MINIMALIST DARK-GLASS MAZE HUD (85%+ unobstructed) ================= */}
+      {!showIntro && hud.phase === 'playing' && (
+        <>
+          {/* Crimson low-heartbeat vignette near Labyrinth Warden spotlight */}
+          {hud.wardenDanger > 0.04 && (
+            <div
+              className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-150"
+              style={{
+                opacity: Math.min(0.82, hud.wardenDanger),
+                background: 'radial-gradient(circle at center, rgba(255,40,75,0) 48%, rgba(220,38,38,0.68) 100%)',
+              }}
+            />
+          )}
+
+          {/* Portal Archway warp flash */}
+          {hud.warpFlash > 0.02 && (
+            <div
+              className="pointer-events-none absolute inset-0 z-30"
+              style={{
+                opacity: Math.min(0.75, hud.warpFlash * 0.7),
+                background: 'radial-gradient(circle at center, rgba(165,243,252,0.85) 0%, rgba(45,212,191,0.55) 100%)',
+              }}
+            />
+          )}
           <div
-            className="fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-3.5 pointer-events-none"
-            style={{ fontSize: `${Math.round(hud.hudScale * 100)}%` }}
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-1.5 px-2.5 sm:gap-2 sm:px-3"
+            style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
-            {/* Top Row: Left Tier/Size Pill · Center Progress/Timer/Boss · Right Icon Pills */}
-            <div className="grid grid-cols-[auto_1fr_auto] items-start gap-2 sm:gap-3">
-              {/* LEFT: Tier Badge + Live Ball Diameter */}
-              <div className="flex flex-col gap-1.5 pointer-events-auto">
-                <div className="flex items-center gap-2 bg-[#FDF5E3]/88 border-[2.5px] border-[#333847] rounded-full shadow-[0_3px_0_rgba(51,56,71,0.88)] pl-1.5 pr-3 py-1">
-                  <span
-                    className={`font-display text-[10px] sm:text-xs px-2.5 py-0.5 rounded-full border-2 border-[#333847] whitespace-nowrap ${tierBg}`}
-                  >
-                    T{hud.tier} · {tierShortLabel}
+            {/* Top-Left: Compact dark-glass status pill (Map Name · Keys · Glyphs · Phase Dot) */}
+            <div
+              data-hud="status"
+              className="flex shrink-0 flex-col items-start gap-1 rounded-2xl border border-[#FFD129]/35 bg-[#0F132E]/90 px-2.5 py-1.5 text-[#FFF8EB] sm:flex-row sm:items-center sm:gap-2.5 sm:px-3"
+              style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.4)' }}
+            >
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <span className="hidden truncate text-[11px] font-black tracking-wide text-[#FFD129] sm:inline">
+                  {hud.mapShortName}
+                </span>
+                {hud.totalLevels > 1 && (
+                  <span className="rounded bg-[#FFD129]/20 px-1 py-0.5 text-[9px] font-black leading-none text-[#FFD129]">
+                    F{hud.currentLevel}
                   </span>
-                  <span className="font-display text-xs sm:text-sm text-[#333847] tabular-nums whitespace-nowrap">
-                    {hud.radiusMeters.toFixed(2)}m
-                  </span>
-                </div>
+                )}
 
-                {/* Golden Pulsing Fever Bar + Active Power-Up / Form Chips */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div
-                    className={`flex items-center gap-1.5 bg-[#FDF5E3]/86 border-2 border-[#333847] rounded-full px-2.5 py-0.5 ${
-                      hud.feverActive
-                        ? 'animate-fever-pulse border-[#FFB703]'
-                        : 'shadow-[0_2px_0_rgba(51,56,71,0.75)]'
-                    }`}
-                  >
-                    <Flame
-                      className={`w-3.5 h-3.5 ${hud.feverActive ? 'text-[#FF5E5B]' : 'text-[#FF9F43]'}`}
-                    />
-                    <div className="w-14 sm:w-20 h-2 bg-[#E6DAC0] border border-[#333847]/70 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-100 ${
-                          hud.feverActive
-                            ? 'bg-gradient-to-r from-[#FF6B6B] via-[#FFD129] to-[#FFF3B0]'
-                            : 'bg-[#FF9F43]'
-                        }`}
-                        style={{ width: `${Math.min(100, Math.round(hud.feverPct))}%` }}
-                      />
-                    </div>
-                    <span className="font-display text-[9.5px] text-[#333847] whitespace-nowrap">
-                      {hud.feverActive ? 'FEVER!' : 'FEVER'}
-                    </span>
-                  </div>
-
-                  {hud.magnetRemaining > 0 && (
-                    <div className="flex items-center gap-1 bg-[#E63946] text-white border-2 border-[#333847] rounded-full px-2 py-0.5 font-display text-[10px] tabular-nums shadow-[0_2px_0_#333847]">
-                      <Magnet className="w-3 h-3" /> {hud.magnetRemaining.toFixed(1)}s
-                    </div>
-                  )}
-
-                  {activeFormMeta && (
-                    <div
-                      className="flex items-center gap-1 text-white border-2 border-[#333847] rounded-full px-2.5 py-0.5 font-display text-[10px] tabular-nums shadow-[0_2px_0_#333847]"
-                      style={{ backgroundColor: activeFormMeta.color }}
-                    >
-                      {activeFormMeta.short.toUpperCase()} {hud.formRemaining.toFixed(1)}s
-                    </div>
-                  )}
-
-                  {!activeFormMeta && chargeFormMeta && hud.formChargeCount > 0 && (
-                    <div
-                      className="bg-[#FDF5E3]/92 border-2 border-[#333847] rounded-full px-2 py-0.5 font-display text-[10px]"
-                      style={{ color: chargeFormMeta.color }}
-                    >
-                      {chargeFormMeta.short} {hud.formChargeCount}/2
-                    </div>
-                  )}
-
-                  {hud.overflowActive && (
-                    <div className="bg-[#FFD93D] text-[#333847] border-2 border-[#333847] rounded-full px-2 py-0.5 font-display text-[9.5px] whitespace-nowrap">
-                      OVERFLOW!
-                    </div>
-                  )}
-                </div>
-
-                {/* Online Mini-Leaderboard */}
-                {(hud.onlineActive || hud.mode === 'multiplayer') &&
-                  hud.onlineLeaderboard.length > 0 && (
-                    <div className="bg-[#FDF5E3]/88 border-2 border-[#333847] rounded-2xl p-2 shadow-[0_3px_0_rgba(51,56,71,0.8)] max-w-[175px]">
-                      <div className="font-display text-[9.5px] text-[#4DA8E0] mb-1">
-                        {hud.onlineMode === 'royale' ? 'ROYALE STANDINGS' : 'CO-OP CREW'}
-                      </div>
-                      {hud.onlineLeaderboard.map((entry) => (
-                        <div
-                          key={entry.id}
-                          className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#333847]"
-                        >
-                          <span className="truncate">
-                            {entry.isLeader ? '👑 ' : ''}
-                            {entry.name}
-                          </span>
-                          <span className="font-display tabular-nums" style={{ color: entry.color }}>
-                            {entry.score}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-              </div>
-
-              {/* CENTER: Animated Progress Bar with Milestone Ticks + % + Timer (+ Boss strip) */}
-              <div className="flex flex-col items-center gap-1.5 min-w-0">
-                <div className="flex items-center gap-2 sm:gap-3 bg-[#FDF5E3]/88 border-[2.5px] border-[#333847] rounded-full shadow-[0_3px_0_rgba(51,56,71,0.88)] px-3 sm:px-4 py-1 max-w-full">
-                  <span
-                    className="font-display text-xs sm:text-sm text-[#333847] tabular-nums whitespace-nowrap"
-                    data-testid="hud-progress"
-                  >
-                    {hud.mode === 'brawl'
-                      ? `P1 ${hud.brawlP1Score} : ${hud.brawlP2Score} P2`
-                      : hud.mode === 'endless' || hud.mode === 'zen' || hud.mode === 'sandbox'
-                        ? `${hud.totalRolled} toys`
-                        : `${hud.collectedGoal}/${hud.totalGoal}`}
-                  </span>
-
-                  {hasGoalBar && (
-                    <div className="hidden sm:flex items-center gap-2">
-                      <div className="relative w-28 md:w-44 h-3 bg-[#E6DAC0] border-2 border-[#333847] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-[#56BD63] via-[#7AD881] to-[#FFD129] transition-[width] duration-200 rounded-full"
-                          style={{ width: `${fillWidth}%` }}
-                        />
-                        {/* Milestone Tick Marks (25%, 50%, 75%) */}
-                        <span className="absolute top-0 bottom-0 left-[25%] w-[1.5px] bg-[#333847]/35" />
-                        <span className="absolute top-0 bottom-0 left-[50%] w-[1.5px] bg-[#333847]/35" />
-                        <span className="absolute top-0 bottom-0 left-[75%] w-[1.5px] bg-[#333847]/35" />
-                      </div>
-                      <span className="font-display text-xs text-[#3F9D4F] tabular-nums whitespace-nowrap">
-                        {pctDisplay}%<span className="hidden md:inline text-[#333847]/55">/{targetDisplay}%</span>
-                      </span>
-                    </div>
-                  )}
-
-                  <span
-                    className={`pl-2 border-l-2 border-[#D8CBB0] font-display text-xs sm:text-sm tabular-nums whitespace-nowrap ${
-                      hud.timeRemaining !== null && hud.timeRemaining <= 15
-                        ? 'text-[#FF5E5B]'
-                        : 'text-[#333847]'
-                    }`}
-                  >
-                    {formatTime(hud.timeRemaining !== null ? hud.timeRemaining : hud.elapsed)}
-                  </span>
-                </div>
-
-                {/* Compact Boss HP Pill */}
-                {hud.bossActive && hud.phase === 'playing' && (
-                  <div className="hidden md:flex items-center gap-2.5 bg-[#FDF5E3]/90 border-2 border-[#333847] rounded-full px-3 py-0.5 shadow-[0_2px_0_rgba(51,56,71,0.85)]">
-                    <span className="font-display text-[10px] text-[#E63946] tracking-wide whitespace-nowrap">
-                      BOSS · {hud.bossName.toUpperCase()}
-                    </span>
-                    <div className="w-28 h-2.5 bg-[#E6DAC0] border border-[#333847] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-[#E63946] to-[#FF8A4C] transition-[width] duration-200"
+                <div className="flex items-center gap-1 sm:border-l sm:border-white/15 sm:pl-2">
+                  <KeyRound className="h-3.5 w-3.5 text-[#FFD129]" />
+                  {hud.requiredKeys.map((kc) => {
+                    const got = hud.keysCollected.includes(kc);
+                    return (
+                      <span
+                        key={kc}
+                        className="hidden h-3 w-3 rounded-full border border-white/60 sm:inline-block"
                         style={{
-                          width: `${hud.bossMaxHp > 0 ? Math.max(0, (hud.bossHp / hud.bossMaxHp) * 100) : 0}%`,
+                          backgroundColor: got ? KEY_COLORS[kc].css : 'rgba(255,255,255,0.12)',
                         }}
                       />
-                    </div>
-                    <span className="font-display text-[10px] text-[#333847] tabular-nums">
-                      {hud.bossHp}/{hud.bossMaxHp}
-                    </span>
-                  </div>
-                )}
+                    );
+                  })}
+                  <span className="text-[10px] font-black leading-none tabular-nums sm:text-[11px]">
+                    {hud.keysCollected.length}/{hud.requiredKeys.length}
+                  </span>
+                </div>
               </div>
 
-              {/* RIGHT: Clean Glass-Toybox Icon Buttons */}
-              <div className="flex items-center gap-1.5 pointer-events-auto">
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Toggle photo mode"
-                  title="Photo Mode (P)"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.togglePhotoMode();
-                  }}
-                  className="hidden sm:flex bg-[#9B5DE5] hover:brightness-105 text-white border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer"
-                >
-                  <Aperture className="w-4 h-4" />
-                </button>
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {hud.glyphTotal > 0 && (
+                  <div className="flex items-center gap-1 text-[10px] font-black leading-none text-[#2DD4BF] tabular-nums sm:border-l sm:border-white/15 sm:pl-2 sm:text-[11px]">
+                    <Sparkles className="h-3 w-3" />
+                    {hud.glyphProgress}/{hud.glyphTotal}
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={hud.recording ? 'Stop recording clip' : 'Record highlight clip'}
-                  title={hud.recording ? 'Stop Clip' : 'Record Clip'}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.toggleClipRecording();
-                  }}
-                  className={`hidden sm:flex border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer ${
-                    hud.recording ? 'bg-[#E63946] text-white' : 'bg-[#FDF5E3]/90 text-[#333847]'
+                <div
+                  className={`flex items-center gap-1 sm:border-l sm:border-white/15 sm:pl-2 ${
+                    hud.glyphTotal > 0 ? 'border-l border-white/15 pl-1.5' : ''
                   }`}
                 >
-                  <Video className="w-4 h-4" />
-                </button>
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{
+                      backgroundColor: hud.toggleState === 'red' ? '#FF4D6D' : '#3B82F6',
+                      boxShadow: `0 0 8px ${hud.toggleState === 'red' ? '#FF4D6D' : '#3B82F6'}`,
+                    }}
+                  />
+                  <span className="hidden text-[10px] font-black uppercase tracking-wide text-white/90 sm:inline">
+                    {hud.toggleState === 'red' ? 'RED' : 'BLUE'}
+                  </span>
+                </div>
+              </div>
+            </div>
 
-                {hud.clipReady && (
+            {/* Top-Center: Floating Timer + Sleek Maze Shift Countdown Bar */}
+            <div data-hud="timer" className="flex shrink-0 flex-col items-center gap-1">
+              <div
+                className={`rounded-2xl border px-3 py-1 text-base leading-none tabular-nums sm:px-4 sm:text-xl ${
+                  isTimedUrgent
+                    ? 'animate-pulse border-[#FF4D6D] bg-[#7F1D1D]/92 text-white'
+                    : hud.shiftWarning
+                      ? 'border-[#FFD129] bg-[#78350F]/92 text-[#FFF5B8]'
+                      : 'border-[#FFD129]/35 bg-[#0F132E]/90 text-[#FFF8EB]'
+                }`}
+                style={{
+                  fontFamily: '"Lilita One", sans-serif',
+                  boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
+                }}
+              >
+                {isTimedUrgent
+                  ? `${hud.timedGateCountdown!.toFixed(1)}s`
+                  : formatMazeTime(hud.elapsedSec)}
+              </div>
+
+              {/* Sleek Maze Shift Bar */}
+              <div className="flex w-[96px] flex-col items-center gap-0.5 sm:w-[138px]">
+                <div className="h-1.5 w-full overflow-hidden rounded-full border border-white/15 bg-[#0F132E]/90">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      hud.shiftLocked
+                        ? 'bg-[#2DD4BF]'
+                        : hud.shiftWarning
+                          ? 'animate-pulse bg-[#F59E0B]'
+                          : 'bg-[#FFD129]'
+                    }`}
+                    style={{ width: hud.shiftLocked ? '100%' : `${shiftPct}%` }}
+                  />
+                </div>
+                <span
+                  className={`rounded-md bg-[#0F132E]/82 px-1.5 py-[1px] text-[9px] font-black tracking-[0.12em] uppercase tabular-nums ${
+                    hud.shiftLocked
+                      ? 'text-[#2DD4BF]'
+                      : hud.shiftWarning
+                        ? 'animate-pulse text-[#FFD129]'
+                        : 'text-[#FFF8EB]'
+                  }`}
+                >
+                  {hud.shiftLocked
+                    ? 'WALLS LOCKED'
+                    : hud.shiftWarning
+                      ? `SHIFTING ${Math.ceil(hud.shiftCountdownSec)}S!`
+                      : `SHIFT ${Math.ceil(hud.shiftCountdownSec)}S`}
+                </span>
+              </div>
+            </div>
+
+            {/* Top-Right: 3 high-contrast icon + micro-label buttons */}
+            <div data-hud="actions" className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+              <button
+                type="button"
+                aria-label="Release Guide Firefly"
+                onClick={() => engineRef.current?.triggerFireflyHint()}
+                className={`relative flex min-h-[44px] min-w-[40px] flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-1 active:translate-y-0.5 sm:min-h-[48px] sm:min-w-[52px] sm:px-1.5 ${
+                  hud.fireflyActive
+                    ? 'border-[#FFF5B8] bg-[#FFD129] text-[#1A1530]'
+                    : hud.hintPulse
+                      ? 'animate-pulse border-[#FFD129] bg-[#2C230C]/95 text-[#FFD129] ring-2 ring-[#FFD129]/80'
+                      : 'border-[#FFD129]/55 bg-[#0F132E]/92 text-[#FFD129]'
+                }`}
+                style={{
+                  boxShadow: hud.hintPulse
+                    ? '0 0 18px rgba(255,209,41,0.65), 0 4px 12px rgba(0,0,0,0.45)'
+                    : '0 4px 12px rgba(0,0,0,0.45)',
+                }}
+              >
+                <Lightbulb className="h-4 w-4" />
+                <span className="text-[9px] font-black leading-none tracking-wider uppercase">
+                  HINT
+                </span>
+                <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full border border-[#0F132E] bg-[#FFD129] px-1 text-[9px] font-black text-[#1A1530] tabular-nums">
+                  {hud.hintsRemaining}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle camera mode"
+                onClick={handleToggleCamera}
+                className="relative flex min-h-[44px] min-w-[40px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[#818CF8]/65 bg-[#0F132E]/92 px-1 py-1 text-[#E0E7FF] active:translate-y-0.5 sm:min-h-[48px] sm:min-w-[52px] sm:px-1.5"
+                style={{ boxShadow: '0 4px 12px rgba(0,0,0,0.45)' }}
+              >
+                <Video className="h-4 w-4 text-[#A5B4FC]" />
+                <span className="text-[9px] font-black leading-none tracking-wider uppercase">
+                  {hud.cameraMode}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-label="Pause game"
+                onClick={() => engineRef.current?.togglePause()}
+                className="flex min-h-[44px] min-w-[40px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[#FFD129]/55 bg-[#0F132E]/92 px-1 py-1 text-[#FFF8EB] active:translate-y-0.5 sm:min-h-[48px] sm:min-w-[52px] sm:px-1.5"
+                style={{ boxShadow: '0 4px 12px rgba(0,0,0,0.45)' }}
+              >
+                <Menu className="h-4 w-4" />
+                <span className="text-[9px] font-black leading-none tracking-wider uppercase">
+                  MENU
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Subtle center dot crosshair in FPP */}
+          {hud.cameraMode === 'fpp' && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#0F132E]/80 bg-[#FFD129]/85" />
+          )}
+
+          {/* First-sight 1-line puzzle tooltip */}
+          {hud.activeTip && (
+            <div
+              key={`tip-${hud.activeTipKey}`}
+              className="pointer-events-none absolute left-1/2 top-[76px] z-20 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl border bg-[#0F132E]/94 px-3.5 py-1.5 text-[11px] font-bold text-[#FFF8EB] sm:top-[84px] sm:text-xs"
+              style={{
+                borderColor: MAZE_TOOLTIP_COPY[hud.activeTip].accent,
+                boxShadow: '0 6px 20px rgba(0,0,0,0.52)',
+              }}
+            >
+              <span
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-black tracking-wider text-[#0F132E] uppercase"
+                style={{ backgroundColor: MAZE_TOOLTIP_COPY[hud.activeTip].accent }}
+              >
+                {MAZE_TOOLTIP_COPY[hud.activeTip].title}
+              </span>
+              <span className="leading-snug">{MAZE_TOOLTIP_COPY[hud.activeTip].body}</span>
+            </div>
+          )}
+
+          {/* Non-blocking upper-third action/switch counter toast */}
+          {hud.toastText && (
+            <div
+              key={hud.toastKey}
+              className={`pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#FFD129] bg-[#161B42]/95 px-4 py-1 text-xs font-black tracking-wide text-[#FFD129] ${
+                hud.activeTip ? 'top-[120px] sm:top-[128px]' : 'top-[76px] sm:top-[84px]'
+              }`}
+              style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.5)' }}
+            >
+              {hud.toastText}
+            </div>
+          )}
+
+          {/* Centered proximity interaction prompt */}
+          {hud.interactPrompt && (
+            <div
+              className="pointer-events-none absolute left-1/2 top-[59%] z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#FFD129]/80 bg-[#0F132E]/94 px-4 py-1.5 text-xs font-black tracking-wide text-[#FFF8EB] uppercase"
+              style={{ boxShadow: '0 0 18px rgba(255,209,41,0.3), 0 6px 18px rgba(0,0,0,0.55)' }}
+            >
+              {hud.interactLabel && hud.interactLabel !== 'PUSH' && (
+                <span className="hidden rounded border border-[#FFD129]/70 bg-[#FFD129] px-1.5 py-0.5 text-[10px] font-black leading-none text-[#1A1530] md:inline-flex">
+                  E
+                </span>
+              )}
+              <span>{hud.interactPrompt}</span>
+            </div>
+          )}
+
+          {/* First-run 3-second controls overlay (auto-hides after 3.2s or first input) */}
+          {showControlsOverlay && (
+            <div className="pointer-events-none absolute inset-x-0 top-[24%] z-20 flex justify-center px-4">
+              <div
+                className="flex max-w-[92vw] flex-col items-center gap-2 rounded-2xl border border-[#FFD129]/65 bg-[#0F132E]/94 px-4 py-3 text-center text-[#FFF8EB]"
+                style={{ boxShadow: '0 10px 28px rgba(0,0,0,0.58)' }}
+              >
+                <span className="text-[10px] font-black tracking-[0.22em] text-[#FFD129] uppercase">
+                  Quick Controls
+                </span>
+                <div className="hidden flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-bold text-[#E2E8F0] md:flex">
+                  <span><strong className="text-[#FFD129]">Arrows / WASD</strong> Move</span>
+                  <span><strong className="text-[#FFD129]">Drag</strong> Look</span>
+                  <span><strong className="text-[#FFD129]">E</strong> Use</span>
+                  <span><strong className="text-[#FFD129]">Space</strong> Hop</span>
+                  <span><strong className="text-[#FFD129]">Shift</strong> Dash</span>
+                  <span><strong className="text-[#FFD129]">C</strong> Cam</span>
+                  <span><strong className="text-[#FFD129]">B</strong> Mark</span>
+                  <span><strong className="text-[#FFD129]">H</strong> Hint</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-bold text-[#E2E8F0] md:hidden">
+                  <span><strong className="text-[#FFD129]">Left Stick</strong> Move</span>
+                  <span><strong className="text-[#FFD129]">Drag Screen</strong> Look</span>
+                  <span><strong className="text-[#FFD129]">Right Buttons</strong> Jump · Dash · Mark</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Desktop controls strip + contextual ECHO / BELL / MARK buttons */}
+          <div className="kb-hints-desktop pointer-events-auto absolute bottom-4 left-4 z-20 hidden items-center gap-2 md:flex">
+            <div className="pointer-events-none rounded-xl border border-white/20 bg-[#0F132E]/90 px-3 py-1.5 text-[11px] font-bold text-[#E2E8F0]">
+              Arrows/WASD Move · E Use/Echo · Q Bell · Space Hop · Shift Dash · C Cam · B Mark
+            </div>
+            {hud.echoUnlocked && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleEchoRecord()}
+                className={`relative flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-black active:translate-y-0.5 ${
+                  hud.echoMode === 'recording'
+                    ? 'animate-pulse border-[#FF4D6D] bg-[#3B1120]/94 text-[#FECDD3]'
+                    : hud.echoMode === 'playing'
+                      ? 'border-[#FFD129] bg-[#33260A]/94 text-[#FFD129]'
+                      : 'border-[#FFD129]/55 bg-[#0F132E]/92 text-[#FFF5B8]'
+                }`}
+                style={{ boxShadow: '0 4px 12px rgba(0,0,0,0.4)' }}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                {hud.echoMode === 'recording'
+                  ? `REC ${Math.round(hud.echoPct * 6)}s`
+                  : hud.echoMode === 'playing'
+                    ? 'ECHO LIVE'
+                    : 'ECHO [E]'}
+              </button>
+            )}
+            {hud.hasWardens && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.dropDecoyBell()}
+                className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-black active:translate-y-0.5 ${
+                  hud.bellCooldownPct > 0.01
+                    ? 'border-white/20 bg-[#0F132E]/80 text-white/45'
+                    : 'border-[#38BDF8]/65 bg-[#0F2342]/92 text-[#7DD3FC]'
+                }`}
+                style={{ boxShadow: '0 4px 12px rgba(0,0,0,0.4)' }}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                BELL <span className="opacity-85">[Q]</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => engineRef.current?.dropChalkMarker()}
+              className="flex items-center gap-1.5 rounded-xl border border-[#FFD129]/55 bg-[#0F132E]/92 px-3 py-1.5 text-[11px] font-black text-[#FFF8EB] active:translate-y-0.5"
+              style={{ boxShadow: '0 4px 12px rgba(0,0,0,0.4)' }}
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: hud.nextChalkCss }}
+              />
+              MARK <span className="text-[#FFD129]/90">[B]</span> ({hud.chalkCount})
+            </button>
+          </div>
+
+          {/* ================= MOBILE TOUCH CONTROLS ================= */}
+          <div
+            className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 md:hidden"
+            style={{ paddingBottom: 'max(18px, env(safe-area-inset-bottom))' }}
+          >
+            {/* Left Virtual Joystick with MOVE micro-label */}
+            <div className="flex flex-col items-center gap-1.5">
+              <div
+                ref={joyBaseRef}
+                onPointerDown={handleJoyDown}
+                onPointerMove={handleJoyMove}
+                onPointerUp={handleJoyUp}
+                onPointerCancel={handleJoyUp}
+                className={`pointer-events-auto relative flex h-28 w-28 touch-none items-center justify-center rounded-full border-2 transition-opacity ${
+                  joyOffset.active
+                    ? 'border-[#FFD129] bg-[#0F132E]/90 opacity-100'
+                    : 'border-[#FFD129]/60 bg-[#0F132E]/82 opacity-92'
+                }`}
+                style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.48)' }}
+              >
+                <div
+                  className="h-12 w-12 rounded-full border-2 border-[#FFF5B8] bg-[#FFD129]/90"
+                  style={{
+                    transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)`,
+                    boxShadow: '0 2px 10px rgba(0,0,0,0.45)',
+                  }}
+                />
+              </div>
+              <span className="rounded-md border border-[#FFD129]/35 bg-[#0F132E]/90 px-2 py-0.5 text-[9px] font-black tracking-widest text-[#FFD129] uppercase">
+                MOVE
+              </span>
+            </div>
+
+            {/* Right Actions: optional ECHO (6s ring) + BELL + USE + MARK stacked above DASH + JUMP */}
+            <div className="pointer-events-auto flex flex-col items-end gap-2">
+              <div className="flex items-center gap-2">
+                {hud.echoUnlocked && (
                   <button
                     type="button"
-                    tabIndex={-1}
-                    aria-label="Download highlight clip"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      engineRef.current?.downloadLatestClip();
+                    aria-label="Echo Recorder"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.toggleEchoRecord();
                     }}
-                    className="bg-[#6BCB77] text-white border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer"
+                    className={`relative flex h-12 w-12 touch-none flex-col items-center justify-center rounded-full border-2 active:translate-y-0.5 ${
+                      hud.echoMode === 'recording'
+                        ? 'animate-pulse border-[#FF4D6D] bg-[#3B1120]/94 text-[#FECDD3]'
+                        : hud.echoMode === 'playing'
+                          ? 'border-[#FFD129] bg-[#33260A]/94 text-[#FFD129]'
+                          : 'border-[#FFD129]/65 bg-[#0F132E]/92 text-[#FFF5B8]'
+                    }`}
+                    style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}
                   >
-                    <Download className="w-4 h-4" />
+                    <svg className="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 48 48">
+                      <circle cx="24" cy="24" r="20" fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="3" />
+                      {hud.echoMode !== 'idle' && (
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r="20"
+                          fill="none"
+                          stroke={hud.echoMode === 'recording' ? '#FF4D6D' : '#FFD129'}
+                          strokeWidth="3"
+                          strokeDasharray={2 * Math.PI * 20}
+                          strokeDashoffset={2 * Math.PI * 20 * (1 - hud.echoPct)}
+                        />
+                      )}
+                    </svg>
+                    <Radio className="h-3.5 w-3.5" />
+                    <span className="text-[8px] font-black leading-none uppercase">ECHO</span>
+                  </button>
+                )}
+
+                {hud.hasWardens && (
+                  <button
+                    type="button"
+                    aria-label="Drop Decoy Bell"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.dropDecoyBell();
+                    }}
+                    className={`relative flex h-11 w-11 touch-none flex-col items-center justify-center rounded-full border-2 active:translate-y-0.5 ${
+                      hud.bellCooldownPct > 0.01
+                        ? 'border-white/20 bg-[#0F132E]/80 text-white/45'
+                        : 'border-[#38BDF8]/70 bg-[#0F2342]/92 text-[#7DD3FC]'
+                    }`}
+                    style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    <span className="text-[8px] font-black leading-none uppercase">BELL</span>
+                  </button>
+                )}
+
+                {hud.interactPrompt && hud.interactLabel && hud.interactLabel !== 'PUSH' && (
+                  <button
+                    type="button"
+                    aria-label="Interact with switch"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.triggerInteract();
+                    }}
+                    className="flex h-11 animate-pulse touch-none items-center gap-1.5 rounded-full border-2 border-[#FFF5B8] bg-gradient-to-b from-[#FFD84D] to-[#F59E0B] px-4 text-xs font-black text-[#1A1530] uppercase active:translate-y-0.5"
+                    style={{ boxShadow: '0 0 18px rgba(255,209,41,0.6), 0 4px 14px rgba(0,0,0,0.48)' }}
+                  >
+                    <Hand className="h-4 w-4" />
+                    {hud.interactLabel}
                   </button>
                 )}
 
                 <button
                   type="button"
-                  tabIndex={-1}
-                  aria-label="Use hint beacon"
-                  title="Hint (H)"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.triggerHint();
-                  }}
-                  className="relative bg-[#FFD93D] hover:brightness-105 text-[#333847] border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer"
-                >
-                  <Lightbulb className="w-4 h-4" />
-                  <span className="absolute -bottom-1 -right-1 bg-[#333847] text-[#FFD93D] font-display text-[9px] leading-none px-1.5 py-0.5 rounded-full tabular-nums">
-                    {hud.mode === 'zen' ? '∞' : hud.hintsLeft}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Switch camera mode"
-                  title="Camera Mode (C)"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.cycleCamera();
-                  }}
-                  className="bg-[#4DA8E0] hover:brightness-105 text-white border-[2.5px] border-[#333847] rounded-full px-2.5 py-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer flex items-center gap-1"
-                >
-                  <Camera className="w-4 h-4 shrink-0" />
-                  <span className="hidden lg:inline font-display text-[11px]">{hud.camShort}</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={hud.muted ? 'Unmute sound' : 'Mute sound'}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.toggleMute();
-                  }}
-                  className="bg-[#FDF5E3]/90 hover:bg-white text-[#333847] border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer"
-                >
-                  {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Pause game"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    engineRef.current?.togglePause();
-                  }}
-                  className="bg-[#FF6B6B] hover:brightness-105 text-white border-[2.5px] border-[#333847] rounded-full p-2 shadow-[0_3px_0_rgba(51,56,71,0.88)] active:translate-y-0.5 cursor-pointer"
-                >
-                  <Pause className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Zone Entry Banner */}
-            {zoneBanner && hud.phase === 'playing' && (
-              <div
-                key={`zone-${zoneBanner.seq}`}
-                className="fixed top-[88px] sm:top-[92px] left-1/2 z-20 animate-zone-banner pointer-events-none"
-              >
-                <div className="bg-[#FDF5E3]/92 border-[2.5px] border-[#333847] rounded-full shadow-[0_4px_0_rgba(51,56,71,0.85)] px-5 py-1 text-center">
-                  <div
-                    className="font-display text-xs sm:text-sm tracking-wider whitespace-nowrap"
-                    style={{ color: ZONE_META[zoneBanner.id].accentHex }}
-                  >
-                    {ZONE_META[zoneBanner.id].name}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Clean Non-Overlapping Event Toast */}
-            {toast && hud.phase === 'playing' && (
-              <div
-                key={`toast-${toast.seq}`}
-                className="fixed top-[130px] left-1/2 z-20 pointer-events-none animate-toast-in"
-              >
-                <div className="bg-[#1F2347]/92 text-[#FDF5E3] font-display text-xs sm:text-sm px-4 py-1.5 rounded-full border-2 border-[#FFD129] shadow-[0_4px_12px_rgba(21,23,54,0.35)] whitespace-nowrap">
-                  {toast.msg}
-                </div>
-              </div>
-            )}
-
-            {/* Combo Badge */}
-            {hud.combo >= 3 && hud.phase === 'playing' && (
-              <div
-                key={`combo-${hud.combo}`}
-                className="fixed top-[174px] left-1/2 z-20 animate-combo-pop pointer-events-none"
-              >
-                <div className="font-display text-2xl sm:text-3xl text-[#FFD129] [text-shadow:2.5px_2.5px_0_#333847] tabular-nums whitespace-nowrap">
-                  {hud.combo}× COMBO!
-                </div>
-              </div>
-            )}
-
-            {/* Bottom Row */}
-            <div className="flex items-end justify-between gap-2.5 sm:gap-3">
-              <div className="flex flex-col gap-2">
-                {/* Sandbox Builder Toolbar */}
-                {hud.mode === 'sandbox' && hud.phase === 'playing' && (
-                  <div className="bg-[#FDF5E3]/92 border-[2.5px] border-[#333847] rounded-2xl p-2 shadow-[0_4px_0_rgba(51,56,71,0.85)] flex flex-wrap items-center gap-1.5 pointer-events-auto">
-                    <span className="font-display text-[10px] text-[#3DC7BF] flex items-center gap-1 px-1">
-                      <Wrench className="w-3.5 h-3.5" /> SHIFT+CLICK:
-                    </span>
-                    {SANDBOX_ITEMS.map((item) => (
-                      <button
-                        key={item.kind}
-                        type="button"
-                        onClick={() => engineRef.current?.setSandboxItemKind(item.kind)}
-                        style={
-                          hud.sandboxSelectedKind === item.kind
-                            ? { backgroundColor: item.color }
-                            : undefined
-                        }
-                        className={`font-display text-[11px] px-2.5 py-1 rounded-full border-2 border-[#333847] cursor-pointer ${
-                          hud.sandboxSelectedKind === item.kind
-                            ? 'text-white shadow-[0_2px_0_#333847]'
-                            : 'bg-white text-[#333847]'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.resetSandboxRoom()}
-                      className="font-display text-[11px] bg-[#FF6B6B] text-white px-2.5 py-1 rounded-full border-2 border-[#333847] cursor-pointer"
-                    >
-                      RESET
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCopySandboxCode}
-                      className="font-display text-[11px] bg-[#4DA8E0] text-white px-2.5 py-1 rounded-full border-2 border-[#333847] cursor-pointer flex items-center gap-1"
-                    >
-                      <Copy className="w-3 h-3" /> {copiedRoom ? 'COPIED!' : 'SHARE'}
-                    </button>
-                  </div>
-                )}
-
-                {/* Emote Quick Bar (Online) */}
-                {(hud.onlineActive || hud.mode === 'multiplayer') && hud.phase === 'playing' && (
-                  <div className="flex items-center gap-1.5 pointer-events-auto">
-                    {EMOTES.map((em) => (
-                      <button
-                        key={em.id}
-                        type="button"
-                        aria-label={`Send emote ${em.label}`}
-                        onClick={() => engineRef.current?.triggerEmote(em.id)}
-                        className="bg-[#FDF5E3]/92 hover:bg-white border-2 border-[#333847] rounded-full px-2.5 py-1 shadow-[0_2px_0_#333847] text-sm cursor-pointer flex items-center gap-1"
-                      >
-                        <span>{em.symbol}</span>
-                        <span className="font-display text-[10px] text-[#333847]">{em.key}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Desktop Flat Hint */}
-                {hud.mode !== 'sandbox' && (
-                  <div className="hidden md:block bg-[#FDF5E3]/82 border border-[#333847]/35 rounded-full px-3.5 py-1 text-[11px] font-bold text-[#333847]">
-                    {hud.mode === 'brawl'
-                      ? 'P1: WASD+LShift · P2: Arrows+RShift · Bump bigger to steal!'
-                      : 'WASD/Arrows: Move · Shift: Dash · Space: Jump · P: Photo · 1–4: Emote · R: Restart'}
-                  </div>
-                )}
-
-                {/* Mobile Virtual Joystick (isolated touch capture) */}
-                <div
-                  ref={joyBaseRef}
+                  aria-label="Drop chalk marker"
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    engineRef.current?.unlockAudio();
-                    joyPtrIdRef.current = e.pointerId;
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    updateJoystick(e.clientX, e.clientY);
+                    engineRef.current?.dropChalkMarker();
                   }}
-                  onPointerMove={(e) => {
-                    e.stopPropagation();
-                    if (e.pointerId === joyPtrIdRef.current) updateJoystick(e.clientX, e.clientY);
-                  }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    if (e.pointerId === joyPtrIdRef.current) resetJoystick();
-                  }}
-                  onPointerCancel={resetJoystick}
-                  className="md:hidden w-[104px] h-[104px] rounded-full bg-[#1F2347]/25 border-[3px] border-white/60 relative pointer-events-auto touch-none"
-                  aria-label="Movement joystick"
+                  className="flex h-11 touch-none items-center gap-1.5 rounded-full border border-[#FFD129]/60 bg-[#0F132E]/92 px-3.5 text-[11px] font-black text-[#FFF8EB] uppercase active:translate-y-0.5"
+                  style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}
                 >
-                  <div
-                    ref={joyKnobRef}
-                    className="w-10 h-10 rounded-full bg-[#FF6B6B] border-[3px] border-[#333847] shadow-[0_3px_0_#333847] absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                  />
-                </div>
+                  <Paintbrush className="h-3.5 w-3.5" style={{ color: hud.nextChalkCss }} />
+                  MARK
+                </button>
               </div>
 
-              {/* Right Corner: Minimap Radar + Mobile Jump & Dash */}
-              <div className="flex items-end gap-2">
-                <div className="flex flex-col items-end gap-1 pointer-events-none">
-                  <div className="text-[8.5px] sm:text-[9.5px] font-display text-[#333847] bg-[#FDF5E3]/90 border-2 border-[#333847] rounded-full px-2 py-0.5 leading-none tracking-wide whitespace-nowrap">
-                    {hud.topActive ? '★ TOP ACTIVE' : ZONE_META[hud.zoneId].name}
-                  </div>
-                  <canvas
-                    ref={minimapRef}
-                    width={176}
-                    height={132}
-                    data-testid="minimap-canvas"
-                    className="hidden sm:block w-[176px] h-[132px] shadow-[0_4px_0_rgba(51,56,71,0.88)] rounded-[14px]"
-                  />
-                </div>
-
-                {/* Mobile Dash Charge Button */}
+              <div className="flex items-end gap-3">
                 <button
                   type="button"
-                  aria-label="Dash charge"
+                  aria-label="Dash"
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    engineRef.current?.unlockAudio();
-                    engineRef.current?.startDashCharge();
+                    engineRef.current?.triggerDash();
                   }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    engineRef.current?.releaseDashCharge();
-                  }}
-                  onPointerCancel={() => engineRef.current?.releaseDashCharge()}
-                  className="md:hidden w-[58px] h-[58px] rounded-full bg-[#FF9F43] border-[3px] border-[#333847] shadow-[0_3px_0_#333847] active:translate-y-0.5 font-display text-[11px] text-white flex flex-col items-center justify-center pointer-events-auto touch-none"
+                  className={`relative flex h-16 w-16 touch-none flex-col items-center justify-center rounded-full border-2 active:translate-y-0.5 ${
+                    dashReady
+                      ? 'border-[#FFD129] bg-[#0F132E]/92 text-[#FFD129]'
+                      : 'border-white/25 bg-[#0F132E]/82 text-white/50'
+                  }`}
+                  style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.48)' }}
                 >
-                  <Zap className="w-4 h-4" />
-                  DASH
+                  <svg className="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 56 56">
+                    <circle
+                      cx="28"
+                      cy="28"
+                      r="24"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.16)"
+                      strokeWidth="3.5"
+                    />
+                    {!dashReady && (
+                      <circle
+                        cx="28"
+                        cy="28"
+                        r="24"
+                        fill="none"
+                        stroke="#F59E0B"
+                        strokeWidth="3.5"
+                        strokeDasharray={dashRingCircumference}
+                        strokeDashoffset={dashRingCircumference * (1 - hud.dashCooldownPct)}
+                      />
+                    )}
+                  </svg>
+                  <Zap className="h-5 w-5" />
+                  <span className="text-[9px] font-black leading-none tracking-wider">DASH</span>
                 </button>
 
-                {/* Mobile Jump Button */}
                 <button
                   type="button"
                   aria-label="Jump"
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    engineRef.current?.unlockAudio();
-                    engineRef.current?.triggerTouchJump();
+                    engineRef.current?.triggerJump();
                   }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    engineRef.current?.releaseTouchJump();
-                  }}
-                  onPointerCancel={() => engineRef.current?.releaseTouchJump()}
-                  className="md:hidden w-[70px] h-[70px] rounded-full bg-[#FFD93D] border-[3.5px] border-[#333847] shadow-[0_4px_0_#333847] active:translate-y-0.5 font-display text-sm text-[#333847] pointer-events-auto touch-none"
+                  className="flex h-20 w-20 touch-none flex-col items-center justify-center rounded-full border-2 border-[#FFF5B8]/80 bg-gradient-to-b from-[#34D399] to-[#059669] text-[#052E16] active:translate-y-0.5"
+                  style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.48)' }}
                 >
-                  JUMP
+                  <span
+                    className="text-base font-black leading-none"
+                    style={{ fontFamily: '"Lilita One", sans-serif' }}
+                  >
+                    JUMP
+                  </span>
                 </button>
               </div>
             </div>
           </div>
-        )}
-
-      {/* ================= PHOTO MODE OVERLAY ================= */}
-      {hud.photoMode && (
-        <PhotoModeOverlay
-          onZoom={(delta) => engineRef.current?.adjustPhotoZoom(delta)}
-          onSnapshot={(opts) => engineRef.current?.takePhotoSnapshot(opts)}
-          onExit={() => engineRef.current?.togglePhotoMode()}
-        />
+        </>
       )}
 
-      {/* ================= PAUSE MODAL ================= */}
+      {/* ================= PAUSE DRAWER ================= */}
       {hud.phase === 'paused' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#151736]/45 p-4">
-          <div className="w-full max-w-[390px] bg-[#FDF5E3]/96 border-[3.5px] border-[#333847] rounded-[28px] shadow-[0_9px_0_#333847] p-6 text-center">
-            <h2 className="font-display text-3xl text-[#FF6B6B] [text-shadow:2px_2px_0_#333847] mb-1">
-              PAUSED
-            </h2>
-            <p className="text-xs font-bold text-[#52596E] mb-3 tabular-nums">
-              {hud.collectedGoal}/{hud.totalGoal} toys · {hud.radiusMeters.toFixed(2)}m ·{' '}
-              {formatTime(hud.elapsed)}
-            </p>
-
-            {/* Quick Missions */}
-            <div className="text-left bg-white/88 border-2 border-[#333847]/20 rounded-2xl p-3 mb-4">
-              <div className="font-display text-[11px] text-[#FF6B6B] mb-1.5">
-                TODAY&apos;S MISSIONS
-              </div>
-              {save.missions.map((m) => {
-                const def = MISSIONS_POOL.find((d) => d.id === m.id);
-                if (!def) return null;
-                return (
-                  <div
-                    key={m.id}
-                    className="text-[11px] font-bold flex items-center justify-between py-0.5"
-                  >
-                    <span className={m.completed ? 'text-[#16A34A] line-through' : 'text-[#333847]'}>
-                      {def.title}
-                    </span>
-                    <span className="font-display text-[10px] text-[#D99B00]">
-                      {m.completed ? 'DONE' : `${m.progress}/${def.target}`}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.togglePause()}
-                className="font-display text-lg bg-[#6BCB77] hover:brightness-105 text-white [text-shadow:1.5px_1.5px_0_#333847] border-[3px] border-[#333847] rounded-full py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer flex items-center justify-center gap-2"
-              >
-                <Play className="w-5 h-5" /> RESUME
-              </button>
-              <button
-                type="button"
-                onClick={handleStart}
-                className="font-display text-base bg-[#FFD93D] hover:brightness-105 text-[#333847] border-[3px] border-[#333847] rounded-full py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer flex items-center justify-center gap-2"
-              >
-                <RotateCcw className="w-4 h-4" /> RESTART (R)
-              </button>
-              <button
-                type="button"
-                onClick={handleReturnToTitle}
-                className="font-display text-base bg-[#4DA8E0] hover:brightness-105 text-white border-[3px] border-[#333847] rounded-full py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer flex items-center justify-center gap-2"
-              >
-                <Home className="w-4 h-4" /> MENU
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================= POLISHED VICTORY / RESULTS CARD ================= */}
-      {showVictoryModal && victorySnap && (
-        <div className="fixed inset-0 z-30 flex flex-col items-center justify-between p-5 pointer-events-none">
-          <div className="flex flex-col items-center text-center pointer-events-auto">
-            <h2 className="font-display text-3xl sm:text-5xl text-[#6BCB77] [text-shadow:3px_3px_0_#333847] leading-none">
-              {victorySnap.mode === 'brawl'
-                ? victorySnap.brawlWinner === 'p1'
-                  ? 'PLAYER 1 WINS!'
-                  : victorySnap.brawlWinner === 'p2'
-                    ? 'PLAYER 2 WINS!'
-                    : 'IT’S A TIE!'
-                : victorySnap.failedTimeout
-                  ? 'TIME UP!'
-                  : 'STAGE CLEARED!'}
-            </h2>
-            {!victorySnap.failedTimeout && victorySnap.mode !== 'brawl' && (
-              <div className="flex items-center gap-3 mt-2.5">
-                <div
-                  className="font-display text-3xl sm:text-4xl text-white [text-shadow:2px_2px_0_#333847] border-[3.5px] border-[#333847] rounded-2xl px-4 py-1 shadow-[0_5px_0_#333847]"
-                  style={{ backgroundColor: rankColors[victorySnap.victoryRank] ?? '#4DA8E0' }}
-                >
-                  {victorySnap.victoryRank}
-                </div>
-                <div className="text-4xl sm:text-5xl text-[#FFD129] [text-shadow:3px_3px_0_#333847]">
-                  {formatStars(victorySnap.victoryStars)}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="w-full max-w-[540px] bg-[#FDF5E3]/92 border-[3.5px] border-[#333847] rounded-[28px] shadow-[0_8px_0_#333847,0_20px_40px_rgba(21,23,54,0.28)] p-4 sm:p-5 text-center pointer-events-auto">
-            <div className="grid grid-cols-4 gap-2 mb-4">
-              <div className="bg-white/92 border-2 border-[#333847]/80 rounded-2xl p-2">
-                <span className="block text-[9.5px] font-bold uppercase opacity-65">
-                  {victorySnap.mode === 'brawl' ? 'P1 Score' : 'Size'}
-                </span>
-                <strong className="font-display text-base sm:text-lg tabular-nums">
-                  {victorySnap.mode === 'brawl'
-                    ? victorySnap.brawlP1Score
-                    : `${victorySnap.radiusMeters.toFixed(2)}m`}
-                </strong>
-              </div>
-              <div className="bg-white/92 border-2 border-[#333847]/80 rounded-2xl p-2">
-                <span className="block text-[9.5px] font-bold uppercase opacity-65">
-                  {victorySnap.mode === 'brawl' ? 'P2 Score' : 'Rolled'}
-                </span>
-                <strong className="font-display text-base sm:text-lg tabular-nums">
-                  {victorySnap.mode === 'brawl'
-                    ? victorySnap.brawlP2Score
-                    : victorySnap.totalRolled}
-                </strong>
-              </div>
-              <div className="bg-white/92 border-2 border-[#333847]/80 rounded-2xl p-2">
-                <span className="block text-[9.5px] font-bold uppercase opacity-65">Combo</span>
-                <strong className="font-display text-base sm:text-lg tabular-nums text-[#FF9F43]">
-                  {victorySnap.maxCombo}×
-                </strong>
-              </div>
-              <div className="bg-[#FFF3BF] border-2 border-[#333847]/80 rounded-2xl p-2">
-                <span className="block text-[9.5px] font-bold uppercase opacity-65">Coins</span>
-                <strong className="font-display text-base sm:text-lg text-[#B47800] tabular-nums">
-                  +{victorySnap.coinsEarned}
-                </strong>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                data-start="true"
-                onClick={handleStart}
-                className="font-display text-lg bg-gradient-to-b from-[#77D982] to-[#56BD63] hover:brightness-105 text-white [text-shadow:2px_2px_0_#333847] border-[3px] border-[#333847] rounded-full px-6 py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer flex items-center gap-1.5"
-              >
-                <RotateCcw className="w-4 h-4" /> PLAY AGAIN
-              </button>
-              <button
-                type="button"
-                onClick={handleNextChallenge}
-                className="font-display text-base bg-[#FFD93D] hover:brightness-105 text-[#333847] border-[3px] border-[#333847] rounded-full px-5 py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer flex items-center gap-1.5"
-              >
-                {victorySnap.mode === 'campaign' &&
-                victorySnap.campaignLevel &&
-                victorySnap.campaignLevel < 8
-                  ? 'NEXT LEVEL'
-                  : 'NEXT'}{' '}
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleReturnToTitle}
-                className="font-display text-base bg-[#4DA8E0] hover:brightness-105 text-white border-[3px] border-[#333847] rounded-full px-5 py-2.5 shadow-[0_4px_0_#333847] active:translate-y-0.5 cursor-pointer"
-              >
-                MENU
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================= TITLE SCREEN MODALS ================= */}
-      {activeModal === 'stickers' && (
-        <StickerBookModal save={save} onClose={() => setActiveModal('none')} />
-      )}
-      {activeModal === 'capsule' && (
-        <CapsuleModal
-          save={save}
-          onRoll={() => engineRef.current?.openPrizeCapsule() ?? null}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'customize' && (
-        <CustomizeModal
-          save={save}
-          onSelectSkin={(id) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.selectSkin(id);
-          }}
-          onBuySkin={(id, cost) => engineRef.current?.buySkin(id, cost)}
-          onSelectTrail={(id) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.selectTrail(id);
-          }}
-          onBuyTrail={(id, cost) => engineRef.current?.buyTrail(id, cost)}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'stages' && (
-        <StageSelectModal
-          save={save}
-          onSelectStage={(stageId) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.selectStage(stageId);
-            setActiveModal('none');
-          }}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'campaign' && (
-        <CampaignModal
-          save={save}
-          onPlayLevel={(lvl) => {
-            engineRef.current?.sfx.playClick();
-            setVictorySnap(null);
-            setSelectedMode('campaign');
-            setActiveModal('none');
-            engineRef.current?.startCampaignLevel(lvl);
-          }}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'multiplayer' && (
-        <MultiplayerModal
-          save={save}
-          roomCode={hud.onlineCode}
-          onlineMode={hud.onlineMode}
-          status={hud.onlineStatus}
-          players={hud.onlinePlayers}
-          active={hud.onlineActive}
-          onUpdateProfile={(patch) => engineRef.current?.updateSettings(patch)}
-          onHost={(code, mode) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.hostOnlineRoom(code, mode);
-          }}
-          onJoin={(code) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.joinOnlineRoom(code);
-          }}
-          onStartMatch={() => {
-            engineRef.current?.sfx.playClick();
-            setVictorySnap(null);
-            setSelectedMode('multiplayer');
-            setActiveModal('none');
-            engineRef.current?.launchOnlineMatch();
-          }}
-          onLeave={() => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.leaveOnlineRoom();
-          }}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'wheel' && (
-        <MutatorWheelModal
-          save={save}
-          onSelectMutator={(mut) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.setMutator(mut);
-          }}
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-      {activeModal === 'settings' && (
-        <SettingsModal
-          save={save}
-          onTimeOfDayChange={(pref) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.setTimeOfDayPref(pref);
-          }}
-          onSeasonChange={(season) => {
-            engineRef.current?.sfx.playClick();
-            engineRef.current?.setSeasonTheme(season);
-          }}
-          onUpdateSettings={(patch) => engineRef.current?.updateSettings(patch)}
-          onStartChallengeSeed={(seed) => {
-            engineRef.current?.sfx.playClick();
-            setVictorySnap(null);
-            setActiveModal('none');
-            engineRef.current?.startChallengeSeed(seed);
-          }}
-          onClose={() => setActiveModal('none')}
+        <MazePauseModal
+          mapName={hud.mapName}
+          gridSize={hud.gridSize}
+          seed={hud.seed}
+          elapsedSec={hud.elapsedSec}
+          cameraMode={hud.cameraMode}
+          headBob={hud.headBob}
+          muted={hud.muted}
+          sfxEnabled={hud.sfxEnabled}
+          sfxVolume={hud.sfxVolume}
+          qualityMode={hud.qualityMode}
+          textureTheme={hud.textureTheme}
+          showPbGhost={hud.showPbGhost}
+          hasPbGhost={hud.hasPbGhost}
+          onResume={() => engineRef.current?.setPaused(false)}
+          onToggleCamera={handleToggleCamera}
+          onToggleHeadBob={handleToggleHeadBob}
+          onToggleMute={handleToggleMute}
+          onToggleSfx={handleToggleSfx}
+          onChangeSfxVolume={handleChangeSfxVolume}
+          onToggleQuality={handleToggleQuality}
+          onChangeTextureTheme={handleChangeTextureTheme}
+          onTogglePbGhost={handleTogglePbGhost}
+          onCheckpointReset={() => engineRef.current?.resetToCheckpoint()}
+          onRestart={() => engineRef.current?.restartRun()}
+          onNewSeed={handleNewSeedInGame}
+          onMainMenu={() => engineRef.current?.returnToTitle()}
         />
       )}
 
-      {/* ================= STYLIZED KBT DEVELOPER INTRO SPLASH ================= */}
-      {showIntro && (
-        <KbtIntroSplash
-          onComplete={handleIntroComplete}
-          onUnlockAudio={handleIntroUnlockAudio}
+      {/* ================= VICTORY MODAL ================= */}
+      {hud.phase === 'victory' && victoryInfo && (
+        <MazeVictoryModal
+          mapName={MAZE_MAPS[victoryInfo.mapIndex].name}
+          seed={victoryInfo.seed}
+          elapsedSec={victoryInfo.elapsedSec}
+          stars={victoryInfo.stars}
+          rank={victoryInfo.rank}
+          hintsUsed={victoryInfo.hintsUsed}
+          bestTime={victoryInfo.bestTime}
+          isNewBest={victoryInfo.isNewBest}
+          isDailyRun={victoryInfo.isDailyRun}
+          dailyStreak={victoryInfo.dailyStreak}
+          hasNextMap={victoryInfo.mapIndex < MAZE_MAPS.length - 1}
+          onNextMap={() => {
+            const nextIdx = Math.min(MAZE_MAPS.length - 1, victoryInfo.mapIndex + 1);
+            const nextSeed = MAZE_MAPS[nextIdx].defaultSeed;
+            setSelectedMap(nextIdx);
+            setCurrentSeed(nextSeed);
+            setVictoryInfo(null);
+            engineRef.current?.loadMap(nextIdx, nextSeed, true);
+          }}
+          onReplay={() => {
+            setVictoryInfo(null);
+            engineRef.current?.restartRun();
+          }}
+          onNewSeed={handleNewSeedInGame}
+          onMenu={() => {
+            setVictoryInfo(null);
+            engineRef.current?.returnToTitle();
+          }}
         />
       )}
     </div>
   );
 }
+
+export default App;

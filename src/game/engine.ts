@@ -39,6 +39,7 @@ import {
   type GamePhase,
   type GhostSample,
   type MutatorId,
+  type PuzzleKeyColor,
   type RankGrade,
   type SandboxItemDef,
   type SandboxItemKind,
@@ -89,6 +90,13 @@ import {
   type SlideDef,
   type WorldLayout,
 } from './worldLayout';
+import {
+  buildPuzzleMapLayout,
+  computePuzzleMastery,
+  getPuzzleArenaSize,
+  type PuzzleMapLayout,
+} from './puzzleLayout';
+import { PuzzleWorldManager, type PuzzleStepCallbacks } from './puzzleWorld';
 
 export interface LeaderboardEntry {
   id: string;
@@ -163,6 +171,20 @@ export interface HudSnapshot {
   reducedShake: boolean;
   musicVolume: number;
   hapticsEnabled: boolean;
+  // v7 Puzzle Mode & Quality fields
+  puzzleActive: boolean;
+  puzzleSwitchesDone: number;
+  puzzleSwitchesTotal: number;
+  puzzleHeldKeys: PuzzleKeyColor[];
+  puzzleRelicsFound: number;
+  puzzleRelicsTotal: number;
+  puzzleOnShrinkPad: boolean;
+  puzzleHintStage: number;
+  puzzleChamberName: string;
+  puzzleVaultOpen: boolean;
+  puzzleGateTimer: number | null;
+  puzzleMandatoryRelics: boolean;
+  qualityMode: 'high' | 'low';
 }
 
 export interface EngineCallbacks {
@@ -366,10 +388,17 @@ export class ToyboxEngine {
 
   // Core game state
   private phase: GamePhase = 'title';
-  private mode: GameModeId = 'classic';
+  private mode: GameModeId = 'puzzle';
   private selectedDiffIdx = 1;
   private preset: DifficultyPreset = DIFFICULTIES[1];
-  private layout: WorldLayout = createWorldLayout(DIFFICULTIES[1].arenaSize);
+  private layout: WorldLayout = createWorldLayout(getPuzzleArenaSize(1));
+  private puzzleLayout: PuzzleMapLayout | null = null;
+  private puzzleWorld!: PuzzleWorldManager;
+  private actionHeld = false;
+  private switchCamTimer = 0;
+  private switchCamDuration = 1.15;
+  private switchCamTarget = new THREE.Vector3();
+  private qualityMode: 'high' | 'low' = 'high';
   private rng: () => number = Math.random;
 
   private radius = START_RADIUS;
@@ -643,6 +672,7 @@ export class ToyboxEngine {
       this.remotesGroup,
       this.bossGroup
     );
+    this.puzzleWorld = new PuzzleWorldManager(this.scene);
 
     this.playerContactGeo = new THREE.PlaneGeometry(2, 2);
     this.playerContactGeo.rotateX(-Math.PI / 2);
@@ -1330,9 +1360,21 @@ export class ToyboxEngine {
           : Math.random;
     this.customSeed = null;
 
-    this.rebuildArenaForPreset(this.preset);
+    if (mode === 'puzzle') {
+      this.puzzleLayout = buildPuzzleMapLayout(this.activeStageId, diffIdx);
+      this.rebuildArenaForPreset(this.preset, this.puzzleLayout.arenaSize);
+    } else {
+      this.puzzleLayout = null;
+      this.puzzleWorld.clear();
+      this.rebuildArenaForPreset(this.preset);
+    }
     this.applyTimeOfDayImmediate(this.currentTimeOfDay);
     this.clearDynamicEntities();
+    if (mode === 'puzzle' && this.puzzleLayout) {
+      this.puzzleWorld.build(this.puzzleLayout);
+    }
+    this.actionHeld = false;
+    this.switchCamTimer = 0;
 
     this.phase = 'playing';
     const tinyMut = this.activeMutator === 'tiny_world';
@@ -1387,18 +1429,20 @@ export class ToyboxEngine {
     this.coinsEarnedThisRun = 0;
     this.elapsed = 0;
     this.timeRemaining =
-      mode === 'timetrial'
-        ? this.preset.timeTrialStart
-        : mode === 'daily'
-          ? 90
-          : mode === 'tinygiant'
-            ? 60
-            : mode === 'classic' && this.preset.id === 'hard'
-              ? 195
-              : mode === 'classic' && this.preset.id === 'impossible'
-                ? 235
-                : null;
-    this.hintsLeft = mode === 'zen' ? 99 : MAX_HINTS;
+      mode === 'puzzle'
+        ? null
+        : mode === 'timetrial'
+          ? this.preset.timeTrialStart
+          : mode === 'daily'
+            ? 90
+            : mode === 'tinygiant'
+              ? 60
+              : mode === 'classic' && this.preset.id === 'hard'
+                ? 195
+                : mode === 'classic' && this.preset.id === 'impossible'
+                  ? 235
+                  : null;
+    this.hintsLeft = mode === 'zen' || mode === 'puzzle' ? 99 : MAX_HINTS;
     this.hintsUsed = 0;
     this.hintTarget = null;
     this.hintTimer = 0;
@@ -1694,11 +1738,12 @@ export class ToyboxEngine {
       }
     }
 
-    // Centerpiece Stage Boss Toy (on Classic, Campaign with bossEnabled, Multiplayer Co-op)
+    // Centerpiece Stage Boss Toy (on Classic, Campaign with bossEnabled, Multiplayer Co-op; skipped in Puzzle Mode)
     const shouldSpawnBoss =
-      mode === 'classic' ||
-      mode === 'multiplayer' ||
-      (mode === 'campaign' && (this.activeCampaignLevel?.bossEnabled ?? false));
+      mode !== 'puzzle' &&
+      (mode === 'classic' ||
+        mode === 'multiplayer' ||
+        (mode === 'campaign' && (this.activeCampaignLevel?.bossEnabled ?? false)));
     if (shouldSpawnBoss) {
       this.spawnBossToy(this.activeStageId);
     }
@@ -1743,10 +1788,52 @@ export class ToyboxEngine {
     this.phase = 'title';
     this.keys.clear();
     this.dashHeld = false;
+    this.actionHeld = false;
+    this.switchCamTimer = 0;
     this.ghostBallMesh.visible = false;
+    this.puzzleWorld.clear();
+    this.puzzleLayout = null;
     this.rebuildArenaForPreset(this.preset);
     this.spawnDemoToysForTitle();
     this.syncBodyState();
+    this.pushHudSnapshot(true);
+  }
+
+  public setActionHeld(held: boolean): void {
+    this.actionHeld = held;
+  }
+
+  public resetPuzzleRoom(): void {
+    if (!this.puzzleWorld.isActive()) {
+      this.startGame(this.selectedDiffIdx, this.mode);
+      return;
+    }
+    const cp = this.puzzleWorld.resetCurrentRoom();
+    if (!cp) {
+      this.startGame(this.selectedDiffIdx, this.mode);
+      return;
+    }
+    this.pos.set(cp.x, cp.y, cp.z);
+    this.vel.set(0, 0, 0);
+    this.groundY = cp.y;
+    this.grounded = true;
+    this.switchCamTimer = 0;
+    this.sfx.playClick();
+    this.callbacks.onToast('ROOM RESET TO CHECKPOINT', 1300);
+    this.pushHudSnapshot(true);
+  }
+
+  public toggleQualityMode(): void {
+    this.qualityMode = this.qualityMode === 'high' ? 'low' : 'high';
+    const isLow = this.qualityMode === 'low';
+    this.renderer.setPixelRatio(isLow ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !isLow && !this.isSoftwareGl;
+    this.sunLight.castShadow = !isLow && !this.isSoftwareGl;
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.renderer.setSize(w, h, false);
+    this.sfx.playClick();
+    this.callbacks.onToast(`GRAPHICS: ${this.qualityMode.toUpperCase()}`, 1200);
     this.pushHudSnapshot(true);
   }
 
@@ -1759,6 +1846,16 @@ export class ToyboxEngine {
 
   public triggerHint(): void {
     if (this.phase !== 'playing') return;
+    if (this.puzzleWorld.isActive()) {
+      const res = this.puzzleWorld.advanceHint(this.makePuzzleCallbacks());
+      if (res) {
+        this.sfx.playClick();
+        this.hintsUsed++;
+        this.callbacks.onToast(res.clue, 1700);
+        this.pushHudSnapshot(true);
+      }
+      return;
+    }
     if (this.hintsLeft <= 0) {
       this.callbacks.onToast('NO HINTS LEFT!', 1300);
       return;
@@ -1849,8 +1946,59 @@ export class ToyboxEngine {
     document.body.dataset.state = this.phase === 'victory' ? 'gameover' : this.phase;
   }
 
-  private rebuildArenaForPreset(preset: DifficultyPreset): void {
-    this.layout = createWorldLayout(preset.arenaSize);
+  private makePuzzleCallbacks(): PuzzleStepCallbacks {
+    return {
+      onToast: (msg, durationMs) => this.callbacks.onToast(msg, durationMs ?? 1400),
+      onPopup: (text, color, x, y, z, scale) => this.spawnPopup(text, color, x, y, z, scale ?? 1.0),
+      onSwitchSfx: (active) => this.sfx.playSwitchClick(active),
+      onGateUnlockSfx: () => this.sfx.playGateUnlock(),
+      onShrinkPopSfx: () => this.sfx.playShrinkPop(),
+      onKeyPickupSfx: () => this.sfx.playKeyPickup(),
+      onRelicSfx: () => this.sfx.playRelicChime(),
+      onCannonFireSfx: () => this.sfx.playCannonFire(),
+      onBarrierShatterSfx: () => this.sfx.playBarrierShatter(),
+      onTimerTickSfx: (urgent) => this.sfx.playTimerTick(urgent),
+      onCameraCue: (x, y, z, duration = 1.15) => {
+        this.switchCamTarget.set(x, y, z);
+        this.switchCamDuration = duration;
+        this.switchCamTimer = duration;
+      },
+      onShrinkRequest: () => {
+        if (this.stuckRecords.length === 0 && this.radius <= START_RADIUS + 0.05) return false;
+        const popCount = Math.min(this.stuckRecords.length, Math.max(2, Math.ceil(this.stuckRecords.length * 0.45)));
+        if (popCount > 0) {
+          this.knockLooseStuckToys(popCount);
+        } else {
+          this.targetRadius = Math.max(START_RADIUS, this.targetRadius - 0.16);
+          this.radius = Math.max(START_RADIUS, this.radius - 0.12);
+        }
+        const newTier =
+          this.targetRadius >= TIER4_RADIUS
+            ? 4
+            : this.targetRadius >= TIER3_RADIUS
+              ? 3
+              : this.targetRadius >= TIER2_RADIUS
+                ? 2
+                : 1;
+        this.tier = newTier;
+        this.pushHudSnapshot(true);
+        return true;
+      },
+      onVaultCleared: () => {
+        if (this.phase === 'playing') this.triggerVictory(false);
+      },
+      onParticles: (x, y, z, count, colorHex) => {
+        this._tmpV.set(x, y, z);
+        this.emitParticles(this._tmpV, count, 'spark', colorHex);
+      },
+      onHitstop: (sec) => {
+        this.hitstopTimer = Math.max(this.hitstopTimer, sec);
+      },
+    };
+  }
+
+  private rebuildArenaForPreset(preset: DifficultyPreset, overrideArenaSize?: number): void {
+    this.layout = createWorldLayout(overrideArenaSize ?? preset.arenaSize);
     if (this.builtArena) {
       this.builtArena.dispose();
       this.builtArena = null;
@@ -2115,22 +2263,38 @@ export class ToyboxEngine {
 
       const pct = this.totalGoal > 0 ? this.collectedGoal / this.totalGoal : 1;
       const targetPct = this.activeCampaignLevel?.targetPct ?? this.preset.targetPct;
-      const stars = computeStars(pct, targetPct, this.hintsUsed, this.elapsed, this.preset.parTimeSec);
-      const rank = computeRank({
-        pct,
-        targetPct: this.preset.targetPct,
-        elapsed: this.elapsed,
-        maxCombo: this.maxCombo,
-        hintsUsed: this.hintsUsed,
-        mode: this.mode,
-      });
+      let stars: number;
+      let rank: RankGrade;
+      if (this.mode === 'puzzle' && this.puzzleLayout) {
+        const pHud = this.puzzleWorld.getHudState();
+        const mastery = computePuzzleMastery({
+          cleared: !failedTimeout,
+          relicsCollected: pHud.puzzleRelicsFound,
+          totalRelics: pHud.puzzleRelicsTotal,
+          hintsUsed: this.hintsUsed,
+          elapsedSec: this.elapsed,
+          parTimeSec: this.puzzleLayout.parTimeSec,
+        });
+        stars = mastery.stars;
+        rank = mastery.rank;
+      } else {
+        stars = computeStars(pct, targetPct, this.hintsUsed, this.elapsed, this.preset.parTimeSec);
+        rank = computeRank({
+          pct,
+          targetPct: this.preset.targetPct,
+          elapsed: this.elapsed,
+          maxCombo: this.maxCombo,
+          hintsUsed: this.hintsUsed,
+          mode: this.mode,
+        });
+      }
 
       const mutMult = MUTATORS.find((m) => m.id === this.activeMutator)?.coinMult ?? 1;
       const coinReward = Math.round((15 + stars * 12 + (rank === 'S+' ? 25 : rank === 'S' ? 15 : 0)) * mutMult);
       this.save.coins += coinReward;
       this.coinsEarnedThisRun += coinReward;
 
-      if (this.mode === 'classic') {
+      if (this.mode === 'classic' || this.mode === 'puzzle') {
         const prev = this.save.records[this.preset.id];
         if (!prev || stars > prev.stars || (stars === prev.stars && this.elapsed < prev.bestTime)) {
           this.save.records[this.preset.id] = { stars, bestTime: this.elapsed, bestRank: rank };
@@ -2286,6 +2450,8 @@ export class ToyboxEngine {
       reducedShake: Boolean(this.save.reducedShake),
       musicVolume: this.save.musicVolume ?? 0.35,
       hapticsEnabled: this.save.hapticsEnabled !== false,
+      ...this.puzzleWorld.getHudState(),
+      qualityMode: this.qualityMode,
     };
   }
 
@@ -2489,6 +2655,25 @@ export class ToyboxEngine {
       ctx.fill();
     }
 
+    // Puzzle mode contraption markers (plates, keys, relics, vault, smart hint)
+    if (this.puzzleWorld.isActive()) {
+      for (const m of this.puzzleWorld.getRadarMarkers()) {
+        const mx = toX(m.x);
+        const my = toY(m.z);
+        if (m.pulse) {
+          ctx.strokeStyle = m.color;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(mx, my, m.r + 2.4 + Math.sin(this.elapsedReal * 8) * 1.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = m.color;
+        ctx.beginPath();
+        ctx.arc(mx, my, m.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // Hint beacon line & pulsing target marker
     const px = toX(this.pos.x);
     const py = toY(this.pos.z);
@@ -2570,7 +2755,11 @@ export class ToyboxEngine {
 
     if (e.code === 'KeyR' && (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'victory')) {
       this.sfx.playClick();
-      this.startGame(this.selectedDiffIdx, this.mode);
+      if (this.mode === 'puzzle' && this.phase === 'playing' && !e.shiftKey) {
+        this.resetPuzzleRoom();
+      } else {
+        this.startGame(this.selectedDiffIdx, this.mode);
+      }
       return;
     }
 
@@ -2596,6 +2785,9 @@ export class ToyboxEngine {
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         this.dashHeld = true;
       }
+      if (e.code === 'KeyF') {
+        this.actionHeld = true;
+      }
       if (e.code === 'KeyC') this.cycleCamera();
       if (e.code === 'KeyH') this.triggerHint();
       if (e.code === 'KeyM') this.toggleMute();
@@ -2609,6 +2801,9 @@ export class ToyboxEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'KeyF') {
+      this.actionHeld = false;
+    }
     if (e.code === 'Space') {
       this.jumpHeld = false;
       if (this.vel.y > 4.2 && !this.grounded) this.vel.y *= 0.55;
@@ -3523,8 +3718,39 @@ export class ToyboxEngine {
     // Patrol Wind-Up Robot, RC Car & Roomba Sweeper
     this.updatePatrols(dt);
 
+    // 3D Physics Puzzle contraptions (size gates, shrink pads, plates, keys, push blocks, cannons, gears, vault)
+    if (this.puzzleWorld.isActive()) {
+      let dominoesFallenCount = 0;
+      for (const t of this.toys) {
+        if (t.aiKind === 'domino' && t.dominoFallen) dominoesFallenCount++;
+      }
+      this.puzzleWorld.step(
+        {
+          dt,
+          elapsedReal: this.elapsedReal,
+          playerPos: this.pos,
+          playerVel: this.vel,
+          playerRadius: this.radius,
+          playerTier: this.tier,
+          playerGrounded: this.grounded,
+          isDashBurst: this.dashBurstTimer > 0,
+          hasIronForm: this.activeForm === 'iron_marble',
+          actionHeld: this.actionHeld,
+          roombas: this.patrols.filter((p) => p.kind === 'roomba').map((p) => ({ pos: p.pos, collected: p.collected })),
+          dominoesFallenCount,
+          halfX: this.layout.halfX,
+          halfZ: this.layout.halfZ,
+          loftHeight: this.layout.loft.height,
+          loftFrontZ: this.layout.loft.rect.maxZ,
+        },
+        this.makePuzzleCallbacks()
+      );
+    }
+
     // Toybox Overflow Frenzy & Endless Mess Spills
-    this.updateOverflowAndEndless(dt);
+    if (this.mode !== 'puzzle') {
+      this.updateOverflowAndEndless(dt);
+    }
 
     // Toy collections + Magnet Rush suction
     this.animateToySparkles(dt);
@@ -4256,6 +4482,18 @@ export class ToyboxEngine {
       return;
     }
 
+    // Dynamic 1.2s switch camera pan when gates/locks unlock
+    if (this.switchCamTimer > 0 && !isVictory) {
+      this.switchCamTimer = Math.max(0, this.switchCamTimer - dt);
+      const panX = this.switchCamTarget.x + Math.sin(yaw) * 11;
+      const panY = this.switchCamTarget.y + 7.5;
+      const panZ = this.switchCamTarget.z + Math.cos(yaw) * 11;
+      this._tmpV.set(panX, panY, panZ);
+      this.camera.position.lerp(this._tmpV, 1 - Math.exp(-5.5 * dt));
+      this.camera.lookAt(this.switchCamTarget.x, this.switchCamTarget.y, this.switchCamTarget.z);
+      return;
+    }
+
     const k = 1 - Math.exp(-8.5 * dt);
     this._tmpV.set(clamped.x, clamped.y, clamped.z);
     this.camera.position.lerp(this._tmpV, k);
@@ -4806,6 +5044,7 @@ export class ToyboxEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.resizeObserver?.disconnect();
 
+    this.puzzleWorld.dispose();
     this.builtArena?.dispose();
     this.toyGeos.dispose();
     this.subtleRingGeo.dispose();

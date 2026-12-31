@@ -31,8 +31,8 @@ export function KbtIntroSplash({ onComplete, onUnlockAudio }: KbtIntroSplashProp
     raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
         setReady(true);
-        exitTimer = window.setTimeout(() => setExiting(true), 2350);
-        doneTimer = window.setTimeout(() => onComplete(), 2850);
+        exitTimer = window.setTimeout(() => setExiting(true), 2100);
+        doneTimer = window.setTimeout(() => onComplete(), 2550);
       });
     });
 

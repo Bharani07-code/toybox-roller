@@ -87,13 +87,26 @@ export function buildPlayroomArena(
 
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: stageId === 'blanket_fort' ? 0xd9dcff : 0xffffff,
+      color:
+        stageId === 'blanket_fort'
+          ? 0xd9dcff
+          : stageId === 'attic_clockwork'
+            ? 0xc49562
+            : 0xffffff,
       map: baseFloorMap,
-      bumpMap: stageId === 'kitchen_counter' ? undefined : textures.woodFloorBump,
-      bumpScale: 0.04,
-      roughnessMap: stageId === 'playroom' ? textures.woodFloorRough : undefined,
-      roughness: stageId === 'kitchen_counter' ? 0.28 : stageId === 'blanket_fort' ? 0.92 : 0.68,
-      metalness: stageId === 'kitchen_counter' ? 0.08 : 0.02,
+      ...(stageId === 'kitchen_counter'
+        ? {}
+        : { bumpMap: textures.woodFloorBump, bumpScale: stageId === 'attic_clockwork' ? 0.06 : 0.04 }),
+      ...(stageId === 'playroom' ? { roughnessMap: textures.woodFloorRough } : {}),
+      roughness:
+        stageId === 'kitchen_counter'
+          ? 0.28
+          : stageId === 'blanket_fort'
+            ? 0.92
+            : stageId === 'attic_clockwork'
+              ? 0.54
+              : 0.68,
+      metalness: stageId === 'kitchen_counter' ? 0.08 : stageId === 'attic_clockwork' ? 0.14 : 0.02,
     })
   );
   baseFloorMap.repeat.set(Math.max(4, Math.round(fullW / 8.5)), Math.max(3, Math.round(fullD / 8.5)));

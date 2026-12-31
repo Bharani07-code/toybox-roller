@@ -98,8 +98,13 @@ export const ZONE_META: Record<ZoneId, ZoneMeta> = {
   },
 };
 
-/* ================= PLAYROOM STAGES (4 Unlockable Themes) ================= */
-export type StageId = 'playroom' | 'blanket_fort' | 'sandbox_patio' | 'kitchen_counter';
+/* ================= PLAYROOM STAGES (5 Multi-Room Puzzle Worlds) ================= */
+export type StageId =
+  | 'playroom'
+  | 'blanket_fort'
+  | 'sandbox_patio'
+  | 'kitchen_counter'
+  | 'attic_clockwork';
 
 export interface StageMeta {
   id: StageId;
@@ -135,7 +140,7 @@ export const STAGES: StageMeta[] = [
     short: 'Blanket Fort',
     desc: 'Twilight fairy lights, pillow trampolines, and glow-in-the-dark stars.',
     accent: '#9B5DE5',
-    unlockStars: 3,
+    unlockStars: 0,
     bossName: 'Plush Dino',
     bossHp: 3,
     defaultTimeOfDay: 'starlight',
@@ -148,7 +153,7 @@ export const STAGES: StageMeta[] = [
     short: 'Backyard',
     desc: 'Sunny deck planks, soft sandy center, water chutes & beach toys.',
     accent: '#3DC7BF',
-    unlockStars: 6,
+    unlockStars: 0,
     bossName: 'Wind-Up Mecha Robot',
     bossHp: 4,
     defaultTimeOfDay: 'golden',
@@ -159,16 +164,41 @@ export const STAGES: StageMeta[] = [
     id: 'kitchen_counter',
     name: 'Giant Kitchen Counter',
     short: 'Kitchen',
-    desc: 'Glossy checkered tiles, rolling pins, cereal boxes & butter drift lanes.',
+    desc: 'Butter-drift chutes, pantry shrink tunnels & rolling-pin timing lanes.',
     accent: '#FF6B6B',
-    unlockStars: 9,
+    unlockStars: 0,
     bossName: 'Mega Cookie Jar',
     bossHp: 4,
     defaultTimeOfDay: 'morning',
     floorHex: 0xf4efe6,
     fogHex: 0xf7f2e8,
   },
+  {
+    id: 'attic_clockwork',
+    name: 'Grand Attic Clockwork',
+    short: 'Clockwork',
+    desc: 'Interlocking rotating wooden gears, Roomba herding & 3-switch Core.',
+    accent: '#D99B00',
+    unlockStars: 0,
+    bossName: 'Master Clockwork Core',
+    bossHp: 4,
+    defaultTimeOfDay: 'golden',
+    floorHex: 0x8a6443,
+    fogHex: 0x2e2940,
+  },
 ];
+
+export type PuzzleKeyColor = 'red' | 'blue' | 'mint' | 'gold';
+
+export const PUZZLE_KEY_COLORS: Record<
+  PuzzleKeyColor,
+  { hex: number; css: string; label: string }
+> = {
+  red: { hex: 0xff5a5f, css: '#FF5A5F', label: 'Red Key' },
+  blue: { hex: 0x3b82f6, css: '#3B82F6', label: 'Blue Key' },
+  mint: { hex: 0x2dd4bf, css: '#2DD4BF', label: 'Mint Key' },
+  gold: { hex: 0xffd129, css: '#FFD129', label: 'Gold Key' },
+};
 
 /* ================= TIME OF DAY & SEASONAL THEMES ================= */
 export type TimeOfDayId = 'morning' | 'golden' | 'rainy' | 'starlight';
@@ -467,6 +497,7 @@ export const CAMPAIGN_LEVELS: CampaignLevelDef[] = [
 
 /* ================= MODES ================= */
 export type GameModeId =
+  | 'puzzle'
   | 'classic'
   | 'endless'
   | 'timetrial'
@@ -488,6 +519,14 @@ export interface GameModeMeta {
 }
 
 export const GAME_MODES: GameModeMeta[] = [
+  {
+    id: 'puzzle',
+    name: 'PUZZLE',
+    short: 'Puzzle',
+    color: '#3DC7BF',
+    desc: 'Multi-room physics puzzles, weight plates, keys, tunnels & contraptions!',
+    badge: '5 MAPS',
+  },
   {
     id: 'classic',
     name: 'CLASSIC',
